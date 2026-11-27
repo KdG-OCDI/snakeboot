@@ -10,12 +10,14 @@ from starlette.responses import JSONResponse, Response
 from snakeboot.actuator import Actuator
 from snakeboot.component_scan import ComponentScan, application_package
 from snakeboot.configuration import CorsProperties, ServerProperties
-from snakeboot.fastapi_web.actuator_endpoints import add_actuator
+from snakeboot.fastapi_web.actuator_endpoints import HEALTH_PATH, METRICS_PATH, add_actuator
 from snakeboot.fastapi_web.bearer_token import BearerToken, ComponentResolver
 from snakeboot.fastapi_web.event_stream import EventStreamResponse
 from snakeboot.fastapi_web.fastapi_endpoint_factory import ErrorAnswer, FastApiEndpointFactory
 from snakeboot.fastapi_web.file_download_response import file_download_documentation
 from snakeboot.fastapi_web.observation import RequestMetricsMiddleware, TracingMiddleware
+from snakeboot.fastapi_web.security_headers import SecurityHeadersMiddleware
+from snakeboot.fastapi_web.static_resources import StaticResources, static_location_of
 from snakeboot.openapi import openapi_definition_of
 from snakeboot.rest import (
     DEFAULT_MAX_UPLOAD_SIZE,
@@ -33,6 +35,12 @@ from snakeboot.rest import (
 
 API_PREFIX: Final = "/api"
 """Where the REST API lives; its OpenAPI document is /api/openapi.json and Swagger UI /api/docs."""
+
+DOCS_PATH: Final = f"{API_PREFIX}/docs"
+"""Swagger UI's page, whose scripts come from a CDN: the one page without the application's Content-Security-Policy."""
+
+RESERVED_PATHS: Final = (API_PREFIX, HEALTH_PATH, METRICS_PATH)
+"""Where no static file and no page of a single-page frontend answers: what no route there answers is not found."""
 
 EXPOSED_HEADERS: Final = ("Content-Disposition",)
 """What the script of a page of another origin may read of an answer, beyond what CORS always lets it read.
@@ -74,21 +82,26 @@ def rest_api(
     finds a component for a call: the container's `get`, or a test's.
 
     Beside the API it serves the health and the metrics of `actuator` (`/health`, `/health/liveness`,
-    `/health/readiness`, `/metrics`), runs every call in a span of its trace, and times it.
+    `/health/readiness`, `/metrics`), runs every call in a span of its trace, and times it. Every answer carries the
+    security headers of `[server.headers]`. The files of `static/` in the application package answer where no route
+    does, with its `index.html` for the paths of a single-page frontend.
     """
     scanned = ControllerScan(ComponentScan.of(application)).find()
     api = FastAPI(
         **_description_of(application),
         debug=server.debug if server is not None else False,
-        docs_url=f"{API_PREFIX}/docs",
+        docs_url=DOCS_PATH,
         openapi_url=f"{API_PREFIX}/openapi.json",
         redoc_url=None,
     )
     bearer_token = BearerToken(resolve) if scanned.authentication is not None else None
     add_routes(api, scanned, FastApiEndpointFactory(resolve, bearer_token, max_upload_size=_max_upload_size(server)))
     observed = actuator or Actuator()
-    add_actuator(api, application_package(application).rpartition(".")[2], observed)
-    # Starlette runs the middleware added last first: the timing sees every answer, the span every log line.
+    package = application_package(application)
+    add_actuator(api, package.rpartition(".")[2], observed)
+    _serve_static_resources(api, package)
+    # Starlette runs the middleware added last first: the timing sees every answer, the span every log line, and every
+    # answer, a refusal included, carries the security headers.
     if server is not None:
         api.add_middleware(TrustedHostMiddleware, allowed_hosts=list(server.allowed_hosts))
     if cors is not None:
@@ -100,6 +113,11 @@ def rest_api(
             allow_credentials=cors.allow_credentials,
             expose_headers=list(EXPOSED_HEADERS),
         )
+    api.add_middleware(
+        SecurityHeadersMiddleware,
+        properties=server.headers if server is not None else None,
+        unguarded_paths=frozenset({DOCS_PATH, f"{DOCS_PATH}/oauth2-redirect"}),
+    )
     api.add_middleware(TracingMiddleware)
     api.add_middleware(RequestMetricsMiddleware, meters=observed.meters)
     return api
@@ -199,6 +217,13 @@ def _answer_uploads_too_large(api: FastAPI, answers: Mapping[type[Exception], Er
         return JSONResponse(error_answer(error), status_code=CONTENT_TOO_LARGE)
 
     api.add_exception_handler(UploadTooLargeError, answer_content_too_large)
+
+
+def _serve_static_resources(api: FastAPI, package: str) -> None:
+    # The router asks its default what no route answers, fully or by its path alone (405): the static files come last.
+    location = static_location_of(package)
+    if location is not None:
+        api.router.default = StaticResources(location, RESERVED_PATHS, api.router.default)
 
 
 def _max_upload_size(server: ServerProperties | None) -> int:

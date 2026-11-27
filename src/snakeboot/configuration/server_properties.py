@@ -4,6 +4,9 @@ from pydantic import ByteSize, model_validator
 
 from snakeboot.configuration.configuration_properties import configuration_properties
 from snakeboot.configuration.section import Section
+from snakeboot.configuration.security_headers_properties import SecurityHeadersProperties
+
+_OPTIONAL_KEYS = ("max_upload_size", "banner", "headers")
 
 
 @configuration_properties("server")
@@ -31,6 +34,8 @@ class ServerProperties(Section):
     larger file is refused with `UploadTooLargeError` (413). Without the key it reads as None, and the REST API takes
     files of up to 1 MiB, Spring Boot's default. The optional `banner` says whether a process that keeps running
     prints snakeboot's banner when it starts, like `spring.main.banner-mode`; without the key it does.
+
+    The optional table `[server.headers]` (`SecurityHeadersProperties`) follows: the security headers of every answer.
     """
 
     host: str
@@ -41,9 +46,10 @@ class ServerProperties(Section):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
     max_upload_size: ByteSize | None
     banner: bool | None
+    headers: SecurityHeadersProperties | None
 
     @model_validator(mode="before")
     @classmethod
     def _with_none_for_a_missing_key(cls, table: Any) -> Any:
         # A profile and the environment change keys and cannot write None: a missing key reads as None.
-        return {"max_upload_size": None, "banner": None, **table} if isinstance(table, dict) else table
+        return {**dict.fromkeys(_OPTIONAL_KEYS), **table} if isinstance(table, dict) else table

@@ -15,8 +15,9 @@ application starts (`snakeboot.boot`), snakeboot reads every section, its own in
 `ServerProperties`, `DatabaseProperties` and `CacheProperties` are what the framework underneath needs, in no
 framework's terms; `OAuth2Properties` names the authorization server whose tokens `snakeboot.oauth2` accepts;
 `SchedulingProperties` turns `@scheduled` methods off in a process; `RabbitProperties` names the broker of
-`snakeboot.rabbitmq`; `CorsProperties` the origins whose pages may call the REST API; `LoggingProperties` writes log
-lines as JSON; `EventsProperties` times the event publication registry.
+`snakeboot.rabbitmq`; `CorsProperties` the origins whose pages may call the REST API; `SecurityHeadersProperties`
+the security headers of `[server]`; `LoggingProperties` writes log lines as JSON; `EventsProperties` times the
+event publication registry.
 """
 
 from snakeboot.configuration.cache_properties import CacheProperties
@@ -42,6 +43,7 @@ from snakeboot.configuration.rabbitmq_properties import (
 from snakeboot.configuration.scheduling_properties import SchedulingProperties
 from snakeboot.configuration.section import Section
 from snakeboot.configuration.section_prefix import sections_declared_in
+from snakeboot.configuration.security_headers_properties import SecurityHeadersProperties
 from snakeboot.configuration.server_properties import ServerProperties
 
 __all__ = [
@@ -62,6 +64,7 @@ __all__ = [
     "RabbitProperties",
     "SchedulingProperties",
     "Section",
+    "SecurityHeadersProperties",
     "ServerProperties",
     "begin_configuration",
     "configuration_problems",

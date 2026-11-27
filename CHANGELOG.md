@@ -3,6 +3,19 @@
 snakeboot follows [semantic versioning](https://semver.org/). While the version starts with `0.`,
 a minor release may break the API: pin `snakeboot>=0.20,<0.21`.
 
+## 0.21.0
+
+What an application on Django needs to move, a browser frontend served by the same application among them (#47).
+
+- **Static resources** (#43): the files of `static/` in the application package answer where no route does, like
+  `classpath:/static/`, with their `ETag`; with a `static/index.html`, every path outside `/api`, `/health` and
+  `/metrics` that names no file answers it (a single-page frontend), and the files of `static/assets/` are kept for a
+  year. An application without `static/` serves nothing new.
+- **Security headers** (#43): every answer carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and,
+  where it names no caching of its own, `Cache-Control: no-store`, Spring Security's defaults. `[server.headers]` adds
+  `content_security_policy` (not on Swagger UI's page), `frame_options = "SAMEORIGIN"`, `hsts` and `referrer_policy`.
+  **Breaking:** an answer that a page of another origin showed in a frame, or that a browser cached, no longer is.
+
 ## 0.20.0
 
 - `@rabbit_listener(routing_key=...)` and `@rabbit_stream_listener(routing_key=...)` take a tuple of routing keys as

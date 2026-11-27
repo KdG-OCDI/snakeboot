@@ -30,6 +30,7 @@ applications. The one library an application does share with snakeboot is Pydant
 | `Principal`, `BearerAuthentication` | `@AuthenticationPrincipal`, a `SecurityFilterChain` bean | `snakeboot[web]` |
 | `@roles_allowed`, `Principal.roles`, `SecurityContext` | `@RolesAllowed`, `hasRole`, `SecurityContextHolder` | `snakeboot[web]` |
 | `[cors]`, `CorsProperties` | a `CorsRegistry` | `snakeboot[web]` |
+| `[server.headers]`, `static/` | Spring Security's `headers()`, static resources in `classpath:/static/` | `snakeboot[web]` |
 | `/health`, `/health/liveness`, `/health/readiness`, `HealthIndicator` | Actuator's health endpoint and probes, `HealthIndicator` | `snakeboot[web]` |
 | `/metrics`, `MeterRegistry` | Actuator's `/actuator/prometheus`, Micrometer | `snakeboot[web]` |
 | `TraceContext`, `traceparent`, `[logging] format = "ecs"` | Micrometer Tracing, structured logging | `snakeboot[configuration]` |
@@ -175,7 +176,8 @@ myapp/                              the application package
 |---|---|---|
 | `application.toml`, `application-<profile>.toml` | in the application package | `src/main/resources/application.yml`, `application-<profile>.yml` |
 | `migrations/V<n>__<description>.sql` | next to the module of the entities whose tables they change | `src/main/resources/db/migration/` |
-| `static/`, `templates/` | reserved in the application package, for when snakeboot serves pages | `src/main/resources/static/`, `templates/` |
+| `static/` | in the application package: the files the server serves, a built frontend | `src/main/resources/static/` |
+| `templates/` | reserved in the application package, for when snakeboot renders pages | `src/main/resources/templates/` |
 
 The migrations stay with their entities rather than in one place, so each bounded context keeps its own schema;
 `make_migration` writes into that directory, and `--into` chooses one when the entities live in several. Moving the
@@ -678,6 +680,27 @@ def cancel(self, workshop_id: str) -> None: ...
 token only when the signature, the issuer, the audience and the expiry are right; its `sub` is the principal, and
 its roles are Keycloak's realm roles, its client roles for the audience, and a plain `roles` claim (override
 `roles_of` for another authorization server).
+
+**Static resources and security headers.** The files of `static/` in the application package answer where no route
+does, like Spring Boot's static resources: a frontend built into it is served by the same origin as its API, so it
+needs no CORS. With a `static/index.html`, `/` answers it, and so does every other path outside `/api`, `/health` and
+`/metrics` whose last segment names no file (`/campaigns/42`): the routes of a single-page frontend. Every file has
+its `ETag`, so a browser asks whether it changed; the files of `static/assets/`, which a bundler such as Vite names by
+their content, are kept for a year.
+
+Every answer carries Spring Security's default headers: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+and `Cache-Control: no-store` where the answer names no caching of its own (the API's), so no browser or proxy keeps
+what an endpoint answered. `[server.headers]` adds what only the application can say:
+
+```toml
+[server.headers]
+content_security_policy = "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'"
+frame_options = "SAMEORIGIN"                   # DENY without it
+hsts = "max-age=31536000; includeSubDomains"   # behind a proxy that speaks TLS
+referrer_policy = "same-origin"
+```
+
+The policy goes on every answer but Swagger UI's page, whose scripts come from a CDN.
 
 **What runs beside the requests.** When `serve` starts the server, and in each of its processes, every `Lifecycle`
 component starts, like a `SmartLifecycle` bean, and
