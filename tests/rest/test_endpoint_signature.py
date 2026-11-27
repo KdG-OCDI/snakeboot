@@ -48,6 +48,10 @@ class WorkshopController:
 
     def add_optional_handout(self, workshop_id: str, handout: UploadedFile | None = None) -> None: ...
 
+    def add_handout_tuple(self, workshop_id: str, handouts: tuple[UploadedFile, ...]) -> None: ...
+
+    def add_optional_handouts(self, workshop_id: str, handouts: list[UploadedFile] | None = None) -> None: ...
+
 
 def test_the_call_fills_the_parameters_after_self_and_the_principal_separately() -> None:
     signature = EndpointSignature.of(WorkshopController, WorkshopController.get)
@@ -90,15 +94,25 @@ def test_an_uploaded_file_is_a_parameter_the_call_carries_and_is_named_apart() -
     assert signature.upload_parameters == ("handout",)
 
 
+def test_every_file_of_one_name_is_a_list_of_uploaded_files() -> None:
+    assert EndpointSignature.of(WorkshopController, WorkshopController.add_handouts).upload_parameters == ("handouts",)
+
+
 def test_an_endpoint_without_an_uploaded_file_names_none() -> None:
     assert EndpointSignature.of(WorkshopController, WorkshopController.get).upload_parameters == ()
 
 
 @pytest.mark.parametrize(
-    "method", [WorkshopController.add_handouts, WorkshopController.add_optional_handout], ids=["list", "optional"]
+    "method",
+    [
+        WorkshopController.add_optional_handout,
+        WorkshopController.add_handout_tuple,
+        WorkshopController.add_optional_handouts,
+    ],
+    ids=["optional", "tuple", "optional list"],
 )
-def test_an_uploaded_file_other_than_one_plain_parameter_stops_the_start(method) -> None:  # type: ignore[no-untyped-def]
-    with pytest.raises(InvalidRestControllerError, match="each uploaded file as a parameter of type UploadedFile"):
+def test_an_uploaded_file_other_than_a_plain_parameter_or_list_stops_the_start(method) -> None:  # type: ignore[no-untyped-def]
+    with pytest.raises(InvalidRestControllerError, match="an uploaded file as a parameter of type UploadedFile, or"):
         EndpointSignature.of(WorkshopController, method)
 
 

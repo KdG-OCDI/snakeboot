@@ -15,6 +15,13 @@ What an application on Django needs to move, a browser frontend served by the sa
   where it names no caching of its own, `Cache-Control: no-store`, Spring Security's defaults. `[server.headers]` adds
   `content_security_policy` (not on Swagger UI's page), `frame_options = "SAMEORIGIN"`, `hsts` and `referrer_policy`.
   **Breaking:** an answer that a page of another origin showed in a frame, or that a browser cached, no longer is.
+- **Many and large uploads** (#42): an endpoint takes `list[UploadedFile]` for every file of one name and `list[str]`
+  for every field of one name. An `UploadedFile` reads its temporary file: `open()` as a stream and `transfer_to(path)`
+  without holding it in memory; `content` and `size` stay. The server keeps at most 64 KiB of one uploaded file in
+  memory (Starlette's own 1 MiB would fill a gigabyte with a thousand files). `[server] max_request_size` limits a whole
+  form (`UploadTooLargeError`, whose `parameter` is then None), before its body is read when it says its size;
+  `max_upload_parts` (2000 without it) the files and fields of one form, beyond which it is an invalid request.
+  **Breaking:** `UploadedFile` is no dataclass any more; build it as before, from bytes, or from a binary stream.
 
 ## 0.20.0
 

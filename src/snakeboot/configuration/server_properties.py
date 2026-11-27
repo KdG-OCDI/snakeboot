@@ -1,4 +1,4 @@
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 from pydantic import ByteSize, model_validator
 
@@ -6,7 +6,7 @@ from snakeboot.configuration.configuration_properties import configuration_prope
 from snakeboot.configuration.section import Section
 from snakeboot.configuration.security_headers_properties import SecurityHeadersProperties
 
-_OPTIONAL_KEYS = ("max_upload_size", "banner", "headers")
+_OPTIONAL_KEYS = ("max_upload_size", "max_request_size", "max_upload_parts", "banner", "headers")
 
 
 @configuration_properties("server")
@@ -27,12 +27,18 @@ class ServerProperties(Section):
         allowed_hosts = ["*"]
         log_level = "INFO"
         max_upload_size = "20MB"  # optional: 1 MiB without it
+        max_request_size = "1GB"  # optional: no limit without it
+        max_upload_parts = 2500   # optional: 2000 without it
         banner = false            # optional: without it, serve and run_lifecycle print snakeboot's banner
 
     The optional `max_upload_size` is the most an `UploadedFile` holds, like `spring.servlet.multipart.max-file-size`:
     a number of bytes, or a size with its unit, "20MB" for 20 million bytes or "20MiB" for 20 times 1024 squared. A
     larger file is refused with `UploadTooLargeError` (413). Without the key it reads as None, and the REST API takes
-    files of up to 1 MiB, Spring Boot's default. The optional `banner` says whether a process that keeps running
+    files of up to 1 MiB, Spring Boot's default. `max_request_size` is the most a whole `multipart/form-data` call
+    holds, every file and field together, like `spring.servlet.multipart.max-request-size`: a larger call is refused
+    with `UploadTooLargeError` too; without the key, as before, only each file is limited. `max_upload_parts` is the
+    most parts of one form, its files and other fields together, like Tomcat's `max-part-count` (2000 without it); a
+    call with more is an `InvalidRequestError`. The optional `banner` says whether a process that keeps running
     prints snakeboot's banner when it starts, like `spring.main.banner-mode`; without the key it does.
 
     The optional table `[server.headers]` (`SecurityHeadersProperties`) follows: the security headers of every answer.
@@ -45,6 +51,8 @@ class ServerProperties(Section):
     allowed_hosts: tuple[str, ...]
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
     max_upload_size: ByteSize | None
+    max_request_size: ByteSize | None
+    max_upload_parts: int | None
     banner: bool | None
     headers: SecurityHeadersProperties | None
 
@@ -53,3 +61,9 @@ class ServerProperties(Section):
     def _with_none_for_a_missing_key(cls, table: Any) -> Any:
         # A profile and the environment change keys and cannot write None: a missing key reads as None.
         return {**dict.fromkeys(_OPTIONAL_KEYS), **table} if isinstance(table, dict) else table
+
+    @model_validator(mode="after")
+    def _refuse_limits_that_take_nothing(self) -> Self:
+        if self.max_upload_parts is not None and self.max_upload_parts < 1:
+            raise ValueError("[server] max_upload_parts is one part or more.")
+        return self

@@ -11,7 +11,7 @@ from starlette.responses import JSONResponse, Response
 from snakeboot.fastapi_web.bearer_token import BearerToken, ComponentResolver, principal_of
 from snakeboot.fastapi_web.event_stream import event_stream_response
 from snakeboot.fastapi_web.file_download_response import file_download_response
-from snakeboot.fastapi_web.multipart_form import form_parameters_of, uploaded_file_of
+from snakeboot.fastapi_web.multipart_form import form_parameters_of, uploaded_files_of
 from snakeboot.rest import (
     DEFAULT_MAX_UPLOAD_SIZE,
     DeclaredEndpoint,
@@ -34,11 +34,11 @@ class FastApiEndpointFactory:
     FastAPI reads a view's signature to find path, query and body parameters. A view built here shows FastAPI the
     parameters the call carries, and hides `self` and every `Principal` parameter; an endpoint that needs a signed-in
     caller gets the `BearerToken` of its roles as a security dependency instead. An endpoint that takes an
-    `UploadedFile` shows a form (`multipart/form-data`); the view reads each file, refusing one larger than
-    `max_upload_size` bytes with `UploadTooLargeError`. When called, the view asks the resolver for the controller,
-    fills the principals and calls the method with the caller signed in to the `SecurityContext`. `ServerSentEvents`
-    become a streamed response, a `FileDownload` the file, `None` (`-> None`) an empty response; FastAPI renders any
-    other answer with the endpoint's response model.
+    `UploadedFile` or a `list[UploadedFile]` shows a form (`multipart/form-data`); the view hands each file over,
+    refusing one larger than `max_upload_size` bytes with `UploadTooLargeError`. When called, the view asks the
+    resolver for the controller, fills the principals and calls the method with the caller signed in to the
+    `SecurityContext`. `ServerSentEvents` become a streamed response, a `FileDownload` the file, `None` (`-> None`) an
+    empty response; FastAPI renders any other answer with the endpoint's response model.
 
     Resolving per call (not once at start-up) keeps a test's overrides working.
     """
@@ -64,7 +64,7 @@ class FastApiEndpointFactory:
             caller = values.pop(PRINCIPAL_PARAMETER, None)
             principals = {parameter: principal_of(caller) for parameter in signature.principal_parameters}
             for parameter in signature.upload_parameters:
-                values[parameter] = uploaded_file_of(parameter, values[parameter], max_upload_size)
+                values[parameter] = uploaded_files_of(parameter, values[parameter], max_upload_size)
             with _signed_in(caller):
                 answer = method(resolve(owner), **values, **principals)
             return _response_of(answer, status, signature)

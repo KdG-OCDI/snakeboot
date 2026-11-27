@@ -1,7 +1,7 @@
 import inspect
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Final, get_args
+from typing import Any, Final, get_args, get_origin
 
 from snakeboot.rest.principal import Principal
 from snakeboot.rest.rest_controller_errors import InvalidRestControllerError
@@ -18,8 +18,9 @@ class EndpointSignature:
     `parameters` are the parameters after `self` that the call carries (path, query and body, or the fields of a
     form), in order, with their annotations evaluated; `principal_parameters` name the parameters of type `Principal`,
     which the framework fills with whoever the token belongs to; `upload_parameters` name those of `parameters` of
-    type `UploadedFile`, which make the call a `multipart/form-data` form; `response` is the type of the body: the
-    `response` of the route, else the return annotation, `None` for an empty body, and `UNDECLARED` when neither says.
+    type `UploadedFile` or `list[UploadedFile]`, which make the call a `multipart/form-data` form; `response` is the
+    type of the body: the `response` of the route, else the return annotation, `None` for an empty body, and
+    `UNDECLARED` when neither says.
     """
 
     parameters: tuple[inspect.Parameter, ...]
@@ -33,7 +34,7 @@ class EndpointSignature:
 
         A method that cannot be an endpoint stops the start: an async method, a method without `self`, a method
         that takes `request` (the request belongs to the web framework), an annotation that names nothing, or an
-        uploaded file that is not one plain `UploadedFile` parameter.
+        uploaded file that is not a plain `UploadedFile` or `list[UploadedFile]` parameter.
         """
         signature = _evaluated_signature(owner, method)
         parameters = _parameters_after_self(owner, method, signature)
@@ -93,18 +94,24 @@ def _refuse_request_parameter(owner: type, method: Callable[..., Any], parameter
 
 
 def _upload_parameters(owner: type, method: Callable[..., Any], parameters: list[inspect.Parameter]) -> tuple[str, ...]:
-    # One part of the form fills one parameter: a list, an optional file or a default would leave the web framework
-    # to guess, and it would read such a parameter as a JSON body instead of a file.
+    # The parts of a form's name fill one parameter: a file, or every file of that name. An optional file or a default
+    # would leave the web framework to guess, and it would read such a parameter as a JSON body instead of a file.
     for parameter in parameters:
-        plain = parameter.annotation is UploadedFile and parameter.default is inspect.Parameter.empty
+        plain = is_upload(parameter.annotation) and parameter.default is inspect.Parameter.empty
         if not plain and _names_uploaded_file(parameter.annotation):
             raise InvalidRestControllerError(
-                f"{owner.__name__}.{method.__name__} takes `{parameter}`. An endpoint takes each uploaded file as a "
-                "parameter of type UploadedFile without a default, which the part of the same name fills."
+                f"{owner.__name__}.{method.__name__} takes `{parameter}`. An endpoint takes an uploaded file as a "
+                "parameter of type UploadedFile, or every file of one name as a list[UploadedFile], without a "
+                "default, which the parts of the same name fill."
             )
-    return tuple(parameter.name for parameter in parameters if parameter.annotation is UploadedFile)
+    return tuple(parameter.name for parameter in parameters if is_upload(parameter.annotation))
+
+
+def is_upload(annotation: object) -> bool:
+    """Whether `annotation` takes uploaded files: `UploadedFile`, or `list[UploadedFile]` for a part that repeats."""
+    return annotation is UploadedFile or (get_origin(annotation) is list and get_args(annotation) == (UploadedFile,))
 
 
 def _names_uploaded_file(annotation: object) -> bool:
-    # `list[UploadedFile]`, `UploadedFile | None` and `Annotated[UploadedFile, ...]` name it in their arguments.
+    # `UploadedFile | None`, `tuple[UploadedFile, ...]` and `Annotated[UploadedFile, ...]` name it in their arguments.
     return annotation is UploadedFile or any(_names_uploaded_file(argument) for argument in get_args(annotation))

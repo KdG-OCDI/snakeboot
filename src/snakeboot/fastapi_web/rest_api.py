@@ -18,6 +18,7 @@ from snakeboot.fastapi_web.file_download_response import file_download_documenta
 from snakeboot.fastapi_web.observation import RequestMetricsMiddleware, TracingMiddleware
 from snakeboot.fastapi_web.security_headers import SecurityHeadersMiddleware
 from snakeboot.fastapi_web.static_resources import StaticResources, static_location_of
+from snakeboot.fastapi_web.upload_limits import DEFAULT_MAX_UPLOAD_PARTS, UploadLimits
 from snakeboot.openapi import openapi_definition_of
 from snakeboot.rest import (
     DEFAULT_MAX_UPLOAD_SIZE,
@@ -95,7 +96,12 @@ def rest_api(
         redoc_url=None,
     )
     bearer_token = BearerToken(resolve) if scanned.authentication is not None else None
-    add_routes(api, scanned, FastApiEndpointFactory(resolve, bearer_token, max_upload_size=_max_upload_size(server)))
+    add_routes(
+        api,
+        scanned,
+        FastApiEndpointFactory(resolve, bearer_token, max_upload_size=_max_upload_size(server)),
+        limits=_upload_limits_of(server),
+    )
     observed = actuator or Actuator()
     package = application_package(application)
     add_actuator(api, package.rpartition(".")[2], observed)
@@ -123,11 +129,21 @@ def rest_api(
     return api
 
 
-def add_routes(api: FastAPI, scanned: ScannedControllers, endpoint_factory: FastApiEndpointFactory) -> None:
-    """Adds one router per controller under /api, and the error answers of every advice, to `api`."""
+def add_routes(
+    api: FastAPI,
+    scanned: ScannedControllers,
+    endpoint_factory: FastApiEndpointFactory,
+    *,
+    limits: UploadLimits | None = None,
+) -> None:
+    """Adds one router per controller under /api, and the error answers of every advice, to `api`.
+
+    Every route reads a `multipart/form-data` form within `limits`: by default 2000 parts, files and fields together.
+    """
+    route_class = (limits or UploadLimits()).route_class()
     for controller_class in scanned.controllers:
         mapping = scanned.mapping_of(controller_class)
-        router = APIRouter(prefix=f"{API_PREFIX}{mapping.prefix}", tags=list(mapping.tags))
+        router = APIRouter(prefix=f"{API_PREFIX}{mapping.prefix}", tags=list(mapping.tags), route_class=route_class)
         for endpoint in scanned.endpoints_of(controller_class):
             router.add_api_route(
                 endpoint.route_mapping.path,
@@ -224,6 +240,15 @@ def _serve_static_resources(api: FastAPI, package: str) -> None:
     location = static_location_of(package)
     if location is not None:
         api.router.default = StaticResources(location, RESERVED_PATHS, api.router.default)
+
+
+def _upload_limits_of(server: ServerProperties | None) -> UploadLimits:
+    if server is None:
+        return UploadLimits()
+    return UploadLimits(
+        max_request_size=server.max_request_size,
+        max_parts=server.max_upload_parts if server.max_upload_parts is not None else DEFAULT_MAX_UPLOAD_PARTS,
+    )
 
 
 def _max_upload_size(server: ServerProperties | None) -> int:

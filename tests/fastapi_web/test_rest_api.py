@@ -231,6 +231,8 @@ def server(*, allowed_hosts: tuple[str, ...], debug: bool = False) -> ServerProp
         allowed_hosts=allowed_hosts,
         log_level="INFO",
         max_upload_size=None,
+        max_request_size=None,
+        max_upload_parts=None,
         banner=None,
         headers=None,
     )

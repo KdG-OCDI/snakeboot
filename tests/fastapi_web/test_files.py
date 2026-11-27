@@ -1,5 +1,7 @@
 """On FastAPI, an endpoint takes an uploaded file from a multipart form, and answers with a file and its headers."""
 
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -25,6 +27,8 @@ def client_of(application: type, *, max_upload_size: int | None = None) -> TestC
         allowed_hosts=("*",),
         log_level="INFO",
         max_upload_size=ByteSize(max_upload_size) if max_upload_size is not None else None,
+        max_request_size=None,
+        max_upload_parts=None,
         banner=None,
         headers=None,
     )
@@ -171,3 +175,126 @@ def test_the_openapi_document_shows_a_binary_answer_of_the_media_type_the_route_
         PDF: binary
     }
     assert paths["/api/folders/{folder}/documents/{name}"]["get"]["responses"]["200"]["content"] == {"*/*": binary}
+
+
+def campaign(count: int, size: int) -> tuple[list[tuple[str, tuple[str, bytes, str]]], dict[str, list[str]]]:
+    """A folder of `count` files of `size` bytes, as a browser uploads it: every file with its relative path."""
+    paths = [f"penta/diesel/signal_{number}.csv" for number in range(count)]
+    files = [("files", (path.rpartition("/")[2], b"x" * size, "text/csv")) for path in paths]
+    return files, {"relative_paths": paths}
+
+
+def limited_client(**limits: Any) -> TestClient:
+    server = ServerProperties.model_validate(
+        {
+            "host": "127.0.0.1",
+            "port": 8000,
+            "workers": 1,
+            "debug": False,
+            "allowed_hosts": ["*"],
+            "log_level": "INFO",
+            **limits,
+        }
+    )
+    return TestClient(rest_api(UnadvisedFilesApplication, lambda component: component(), server=server))
+
+
+def test_an_endpoint_takes_every_file_and_every_field_of_one_name(client: TestClient, tmp_path: Path) -> None:
+    files, fields = campaign(3, 10)
+
+    response = client.post(
+        "/api/folders/penta/documents/campaigns", files=files, data={**fields, "spool": str(tmp_path)}
+    )
+
+    assert response.status_code == 201
+    assert response.json() == {
+        "files": {f"penta/diesel/signal_{number}.csv": 10 for number in range(3)},
+        "on_disk": 3,
+    }
+
+
+def test_a_thousand_files_with_their_paths_reach_the_endpoint_in_temporary_files(tmp_path: Path) -> None:
+    files, fields = campaign(1000, 100 * 1024)
+
+    response = limited_client(max_upload_parts=2001).post(
+        "/api/folders/penta/documents/campaigns", files=files, data={**fields, "spool": str(tmp_path)}
+    )
+
+    assert (response.status_code, response.json()["on_disk"]) == (201, 1000)
+
+
+def test_the_openapi_document_shows_a_list_of_files(client: TestClient) -> None:
+    document = openapi_of(client)
+    operation = document["paths"]["/api/folders/{folder}/documents/campaigns"]["post"]
+    form = operation["requestBody"]["content"]["multipart/form-data"]["schema"]["$ref"].rpartition("/")[2]
+
+    assert document["components"]["schemas"][form]["properties"]["files"]["type"] == "array"
+
+
+def test_a_call_larger_than_max_request_size_is_refused_before_it_is_read(tmp_path: Path) -> None:
+    files, fields = campaign(4, 1000)
+
+    response = limited_client(max_request_size=2000).post(
+        "/api/folders/penta/documents/campaigns", files=files, data={**fields, "spool": str(tmp_path)}
+    )
+
+    assert (response.status_code, response.json()["code"]) == (413, "upload_too_large")
+    assert response.json()["detail"].startswith("The call holds ")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_call_that_hides_its_size_is_refused_once_it_sent_too_much(tmp_path: Path) -> None:
+    files, fields = campaign(4, 1000)
+    request = limited_client().build_request(
+        "POST", "/api/folders/penta/documents/campaigns", files=files, data={**fields, "spool": str(tmp_path)}
+    )
+    body = request.read()
+
+    def chunks() -> Iterator[bytes]:
+        yield from (body[start : start + 512] for start in range(0, len(body), 512))
+
+    headers = {"Content-Type": request.headers["Content-Type"]}
+    response = limited_client(max_request_size=2000).post(
+        "/api/folders/penta/documents/campaigns", content=chunks(), headers=headers
+    )
+
+    assert (response.status_code, response.json()["code"]) == (413, "upload_too_large")
+
+
+def test_a_call_within_max_request_size_is_taken(tmp_path: Path) -> None:
+    files, fields = campaign(2, 10)
+
+    response = limited_client(max_request_size="1MB").post(
+        "/api/folders/penta/documents/campaigns", files=files, data={**fields, "spool": str(tmp_path)}
+    )
+
+    assert response.status_code == 201
+
+
+def test_a_json_call_knows_no_max_request_size() -> None:
+    response = limited_client(max_request_size=10).post(
+        "/api/folders/minutes/documents", json={"title": "x" * 100}, headers={"Content-Type": "application/json"}
+    )
+
+    assert response.status_code == 400, "an invalid request, not a call too large: the limit is that of a form"
+
+
+def test_a_form_of_more_parts_than_max_upload_parts_is_an_invalid_request(tmp_path: Path) -> None:
+    files, fields = campaign(3, 10)
+
+    response = limited_client(max_upload_parts=6).post(
+        "/api/folders/penta/documents/campaigns", files=files, data={**fields, "spool": str(tmp_path)}
+    )
+
+    assert (response.status_code, response.json()["code"]) == (400, "invalid_request")
+    assert response.json()["detail"] == "body: Too many parts. Maximum number of parts is 6."
+
+
+def test_a_form_of_as_many_parts_as_max_upload_parts_is_taken(tmp_path: Path) -> None:
+    files, fields = campaign(3, 10)
+
+    response = limited_client(max_upload_parts=7).post(
+        "/api/folders/penta/documents/campaigns", files=files, data={**fields, "spool": str(tmp_path)}
+    )
+
+    assert response.status_code == 201

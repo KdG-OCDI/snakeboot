@@ -1,5 +1,8 @@
 """An uploaded file and a file to download are plain values, in no web framework's terms."""
 
+import io
+from pathlib import Path
+
 import pytest
 
 from snakeboot.rest import FileDownload, UploadedFile, UploadTooLargeError, error_answer
@@ -14,6 +17,26 @@ def test_an_uploaded_file_counts_its_bytes_and_keeps_them_out_of_its_repr() -> N
     assert repr(uploaded) == "UploadedFile(filename='idea.md', content_type='text/markdown')"
 
 
+def test_an_uploaded_file_reads_its_bytes_as_a_stream_and_copies_them_to_a_file(tmp_path: Path) -> None:
+    uploaded = UploadedFile("signals.csv", "text/csv", io.BytesIO(b"t;kW\n0;12\n"))
+
+    with uploaded.open() as first, uploaded.open() as second:
+        assert (first.read(4), second.read(), first.read()) == (b"t;kW", b"t;kW\n0;12\n", b"\n0;12\n")
+    uploaded.transfer_to(tmp_path / "signals.csv")
+
+    assert (tmp_path / "signals.csv").read_bytes() == uploaded.content == b"t;kW\n0;12\n"
+    assert uploaded.size == 10
+
+
+def test_an_uploaded_file_equals_another_with_the_same_name_type_and_bytes() -> None:
+    from_bytes = UploadedFile("idea.md", "text/markdown", b"# An idea")
+
+    assert from_bytes == UploadedFile("idea.md", "text/markdown", io.BytesIO(b"# An idea"))
+    assert from_bytes != UploadedFile("idea.md", "text/markdown", b"# Another")
+    with pytest.raises(AttributeError, match="read-only"):
+        from_bytes.filename = "other.md"
+
+
 def test_a_file_too_large_is_an_error_with_a_stable_code() -> None:
     error = UploadTooLargeError("document", 2_000_000, 1_048_576)
 
@@ -22,6 +45,10 @@ def test_a_file_too_large_is_an_error_with_a_stable_code() -> None:
         "code": "upload_too_large",
         "detail": "The file of `document` holds 2000000 bytes, more than the 1048576 the server takes.",
     }
+
+
+def test_a_call_too_large_names_no_parameter() -> None:
+    assert str(UploadTooLargeError(None, 3, 2)) == "The call holds 3 bytes, more than the 2 the server takes."
 
 
 @pytest.mark.parametrize(

@@ -204,6 +204,8 @@ debug = false
 allowed_hosts = ["*"]       # or "games.example.com", "*.example.com"
 log_level = "INFO"
 max_upload_size = "20MB"    # optional: the largest UploadedFile, 1 MiB without it
+max_request_size = "1GB"    # optional: the largest form, every file together; no limit without it
+max_upload_parts = 2500     # optional: the most files and fields of one form, 2000 without it
 banner = false              # optional: without it, serve and run_lifecycle print snakeboot's banner
 
 [database]                  # PostgreSQL; the password comes from DATABASE__PASSWORD
@@ -615,22 +617,36 @@ def watch_game(self, game_id: str) -> ServerSentEvents:
 
 **Files.** A parameter of type `UploadedFile` takes a file from a `multipart/form-data` form, like Spring's
 `MultipartFile`: the part of the same name fills it, with its `filename`, `content_type`, `size` and `content` (the
-bytes), and the endpoint's other parameters outside the path are fields of the same form. A file larger than
-`[server] max_upload_size` (a number of bytes, "20MB" or "20MiB"; 1 MiB without it, as Spring Boot's `max-file-size`)
-never reaches the endpoint: it is an `UploadTooLargeError`, which an advice answers like any error, and without one
-413 `{"code": "upload_too_large", "detail": "..."}`. Swagger UI shows the form with a file picker; a test sends it
-with `client.post(url, files={"document": ("form.pdf", content, "application/pdf")}, data={"title": "..."})`.
+bytes), and the endpoint's other parameters outside the path are fields of the same form. A `list[UploadedFile]`
+takes every file of one name, and a `list[str]` every field of one name, as a browser uploads a folder with the
+relative path of each file. The server keeps an upload of more than 64 KiB in a temporary file, which it removes after
+the call: `open()` reads a file as a stream, like `getInputStream()`, and `transfer_to(path)` copies it, like
+`transferTo`, so a campaign of a thousand files never fills the memory; `content` reads one into memory. A file larger
+than `[server] max_upload_size` (a number of bytes, "20MB" or "20MiB"; 1 MiB without it, as Spring Boot's
+`max-file-size`) never reaches the endpoint: it is an `UploadTooLargeError`, which an advice answers like any error,
+and without one 413 `{"code": "upload_too_large", "detail": "..."}`. So is a form larger than `max_request_size`, before
+its body is read when it says its size; a form of more than `max_upload_parts` files and fields is an invalid request.
+Swagger UI shows the form with a file picker; a test sends it with
+`client.post(url, files={"document": ("form.pdf", content, "application/pdf")}, data={"title": "..."})`, and several
+files of one name as a list of `("files", (...))` pairs.
 
 An endpoint that returns a `FileDownload` answers with a file, like `ResponseEntity<Resource>`: its bytes, its media
 type as `Content-Type`, and `Content-Disposition: attachment` (`inline=True` shows it in the browser) with the file
 name, in UTF-8 in `filename*` when it has accents and as near as ASCII gets in `filename`, as RFC 6266 advises.
 `produces` on the route names the media type in the OpenAPI document, like `@GetMapping(produces = ...)`. An upload
-on a GET or DELETE, a list of files, or `produces` on an endpoint that answers JSON stops the start.
+on a GET or DELETE, an optional file, or `produces` on an endpoint that answers JSON stops the start.
 
 ```python
 @route.post("/{call_id}/application-forms", status=201)
 def upload_application_form(self, call_id: str, document: UploadedFile, title: str) -> ApplicationFormDTO:
     return self._forms.store(call_id, title, document.filename, document.content)
+
+
+@route.post("/campaigns", status=201)
+def import_campaign(self, files: list[UploadedFile], relative_paths: list[str]) -> CampaignDTO:
+    for file, path in zip(files, relative_paths, strict=True):
+        file.transfer_to(self._spool / path)  # a stream at a time
+    ...
 
 
 @route.get("/{proposal_id}/document", produces=WORD)  # "application/vnd.openxmlformats-...document"
