@@ -44,6 +44,11 @@ What an application on Django needs to move, a browser frontend served by the sa
   form (`UploadTooLargeError`, whose `parameter` is then None), before its body is read when it says its size;
   `max_upload_parts` (2000 without it) the files and fields of one form, beyond which it is an invalid request.
   **Breaking:** `UploadedFile` is no dataclass any more; build it as before, from bytes, or from a binary stream.
+- **Migrations per database** (#45): next to the shared migrations of `migrations/`, `migrations/postgresql/` and
+  `migrations/sqlite/` hold what only that database runs, like Flyway's `{vendor}`. `migrate` runs the shared ones and
+  its database's; the tests run SQLite's in memory and PostgreSQL's in `PostgreSQLContainer()`, and stop when the two
+  reach different versions (`refuse_dialects_apart`). `make_migration` writes into its database's directory, and on
+  PostgreSQL SQLite's version too, from a database in memory. An application without these directories runs as before.
 - `ConditionalModules` takes a tuple of sections that must all be there, and a nested table (`SessionProperties`) as a
   condition. `ControllerScan.find(sessions=...)`, `add_routes(..., limits=...)` and the `authentication` and `guard`
   of `FastApiEndpointFactory` are what the binding needs for the above.

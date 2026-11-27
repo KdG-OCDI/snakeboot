@@ -58,9 +58,9 @@ def repository_operations(database: Database, mapping: EntityMapping) -> Reposit
 
 @injectable
 def schema_migrations(database: Database, mapping: EntityMapping, properties: DatabaseProperties) -> SchemaMigrations:
-    """Provides the SQL migrations in the migrations directories next to the entities, with the baseline of
-    `[database] baseline_version` for a database whose schema was made before them."""
-    migrations = migrations_in(migration_locations(mapping.entity_types))
+    """Provides the SQL migrations in the migrations directories next to the entities, those of the database's own
+    directory included, with the baseline of `[database] baseline_version` for a schema made before them."""
+    migrations = migrations_in(migration_locations(mapping.entity_types), database.engine.dialect.name)
     return SchemaMigrations(database, migrations, baseline_version=properties.baseline_version)
 
 

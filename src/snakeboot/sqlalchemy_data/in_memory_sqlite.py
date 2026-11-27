@@ -109,7 +109,7 @@ def in_memory_database(entity_types: Iterable[type] = (), *, migrations: Sequenc
     mapping = EntityMapping.of(entity_types)
     if not mapping.entity_types and not migrations:
         return _InMemoryDatabase(template=None)
-    found = migrations_in(migration_locations(mapping.entity_types)) if migrations is None else migrations
+    found = migrations_in(migration_locations(mapping.entity_types), "sqlite") if migrations is None else migrations
     return _InMemoryDatabase(_TEMPLATES.template_for(mapping, found))
 
 

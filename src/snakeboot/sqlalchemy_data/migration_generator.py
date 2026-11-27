@@ -8,17 +8,23 @@ from alembic.autogenerate import produce_migrations
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.operations.ops import AlterColumnOp, MigrateOperation, ModifyTableOps
-from sqlalchemy import MetaData
+from sqlalchemy import MetaData, create_engine
+from sqlalchemy.pool import StaticPool
 
 from snakeboot.sqlalchemy_data.database import Database
 from snakeboot.sqlalchemy_data.entity_mapping import EntityMapping
 from snakeboot.sqlalchemy_data.schema_migrations import (
+    DIALECTS,
     HISTORY_TABLE,
     MIGRATION_FILE,
     InvalidMigrationError,
     SchemaMigrations,
     migration_locations,
+    migrations_in,
 )
+from snakeboot.sqlalchemy_data.sqlite import open_transactions_with_sqlalchemy
+
+SQLITE: Final = "sqlite"
 
 _DESCRIPTION: Final = re.compile(r"[^a-z0-9]+")
 
@@ -61,8 +67,14 @@ class MigrationGenerator:
         return _sql_of([operation for operation in operations if not _key_made_not_null(operation, keys)], "postgresql")
 
     def write(self, description: str, sql: str, into: Path | None = None) -> Path:
-        """Writes `sql` as the migration after the last one, in `into` or the one migrations directory there is."""
+        """Writes `sql` as the migration after the last one, in `into` or the one migrations directory there is.
+
+        A migrations directory that holds a directory of a database (`postgresql/`, `sqlite/`) gets the migration in
+        the directory of this database, as its SQL is this database's own.
+        """
         location = into or self._only_location()
+        if any((location / dialect).is_dir() for dialect in DIALECTS):
+            location /= self._database.engine.dialect.name
         location.mkdir(parents=True, exist_ok=True)
         version = max((migration.version[0] for migration in self._migrations.migrations), default=0) + 1
         path = location / f"V{version}__{_DESCRIPTION.sub('_', description.lower()).strip('_')}.sql"
@@ -70,6 +82,30 @@ class MigrationGenerator:
             raise InvalidMigrationError(f"{description!r} gives no migration name: describe it in words.")
         path.write_text(sql, encoding="utf-8", newline="\n")
         return path
+
+    def write_for_sqlite(self, description: str, into: Path | None = None) -> Path | None:
+        """Writes the same change in SQLite's SQL into `sqlite/` too, when the migrations directory has one and the
+        database is another; returns the path, or None when there is nothing to write.
+
+        SQLite needs no server: a database in memory runs SQLite's migrations, and Alembic compares it with the
+        entities. A change SQLite cannot make in place (another type of a column, say) needs a hand.
+        """
+        location = into or self._only_location()
+        if self._database.engine.dialect.name == SQLITE or not (location / SQLITE).is_dir():
+            return None
+        engine = create_engine("sqlite://", poolclass=StaticPool)
+        open_transactions_with_sqlalchemy(engine, begin="BEGIN")
+        memory = Database(engine)
+        try:
+            migrations = SchemaMigrations(
+                memory, migrations_in(migration_locations(self._mapping.entity_types), SQLITE)
+            )
+            migrations.migrate()
+            on_sqlite = MigrationGenerator(memory, self._mapping, migrations)
+            sql = on_sqlite.changes()
+            return on_sqlite.write(description, sql, into) if sql else None
+        finally:
+            memory.close()
 
     def _operations(self, include: _ObjectFilter, *, compare_types: bool) -> list[MigrateOperation]:
         if pending := self._migrations.pending():

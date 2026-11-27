@@ -41,7 +41,9 @@ class MakeMigrationCommand(CommandLineRunner, command="make_migration"):
     """Writes the SQL that brings the database's schema to the entities, as the next migration.
 
     Compares the entities with the database, which must have run every migration, and writes the difference as plain
-    SQL next to the entities: V<next>__<description>.sql. Read it, change it if needed, and commit it.
+    SQL next to the entities: V<next>__<description>.sql. Read it, change it if needed, and commit it. A migrations
+    directory with a directory per database (postgresql/, sqlite/) gets it in this database's, and in sqlite/ too, from
+    a database in memory, when this one is PostgreSQL.
     """
 
     def __init__(self, generator: MigrationGenerator) -> None:
@@ -61,3 +63,5 @@ class MakeMigrationCommand(CommandLineRunner, command="make_migration"):
             return
         path = self._generator.write(arguments.description, sql, arguments.into)
         sys.stdout.write(f"Wrote {path}\n")
+        if (for_sqlite := self._generator.write_for_sqlite(arguments.description, arguments.into)) is not None:
+            sys.stdout.write(f"Wrote {for_sqlite}\n")

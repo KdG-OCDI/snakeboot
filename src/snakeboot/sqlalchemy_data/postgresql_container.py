@@ -38,7 +38,7 @@ def postgresql_database(
     Every test gets a copy of the template; closing the database drops the copy.
     """
     mapping = EntityMapping.of(entity_types)
-    found = migrations_in(migration_locations(mapping.entity_types)) if migrations is None else migrations
+    found = migrations_in(migration_locations(mapping.entity_types), "postgresql") if migrations is None else migrations
     server = _server_of(image)
     return server.copy_of(server.template_for(mapping, found))
 

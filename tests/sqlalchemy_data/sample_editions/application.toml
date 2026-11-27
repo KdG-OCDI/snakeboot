@@ -1,0 +1,11 @@
+[server]
+host = "127.0.0.1"
+port = 8000
+workers = 1
+debug = false
+allowed_hosts = ["*"]
+log_level = "WARNING"
+
+# The desktop edition's file; the web edition's profile names a PostgreSQL. A test gets SQLite in memory.
+[database]
+file = "campaigns.sqlite3"

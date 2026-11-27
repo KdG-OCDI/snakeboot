@@ -42,7 +42,7 @@ applications. The one library an application does share with snakeboot is Pydant
 | `UniqueConstraint`, `ForeignKey`, `BigInt`, `SmallInt` | `@UniqueConstraint`, `@JoinColumn` with `@ForeignKey` and `@OnDelete`, `long`, `short` | `snakeboot[data]` |
 | `Version`, `CreatedBy`, `LastModifiedBy`, `OptimisticLockingFailureError` | `@Version`, `@CreatedBy`, `@LastModifiedBy`, `OptimisticLockingFailureException` | `snakeboot[data]` |
 | `CrudRepository`, derived queries, `@query`, `@lock`, `PageRequest` | Spring Data's `CrudRepository`, query methods, `@Query(nativeQuery = true)`, `@Lock`, `Pageable` | `snakeboot[data]` |
-| `migrate`, `make_migration`, `migrations/V1__*.sql` | Flyway | `snakeboot[data]` |
+| `migrate`, `make_migration`, `migrations/V1__*.sql`, `migrations/postgresql/` | Flyway, its `{vendor}` locations | `snakeboot[data]` |
 | `Vector` | Spring AI's pgvector store | `snakeboot[data,vector]` |
 | `Cache`, `InMemoryCache` | Spring's `Cache`, `RedisCacheManager` | `snakeboot[cache]` for Redis |
 | `JwtBearerAuthentication`, `OAuth2Properties` | `spring-boot-starter-oauth2-resource-server` | `snakeboot[oauth2]` |
@@ -402,6 +402,23 @@ no history of migrations; the later migrations run as usual. A fresh database (a
 tables, so it runs V1 and gets the same schema; a database with a history is never baselined. Like Flyway, the history
 keeps no checksum for a baselined script, so V1 may still be corrected for the fresh databases. Without the key,
 `migrate` runs V1 there as before, and when V1 fails on those tables, its error names `baseline_version`.
+
+**Migrations per database.** An application that runs on SQLite in one edition (a desktop, a demo) and on PostgreSQL
+in another writes each migration whose SQL differs twice, like Flyway's `classpath:db/migration/{vendor}`: in
+`migrations/postgresql/` and `migrations/sqlite/`, next to the shared ones in `migrations/` that every database runs.
+`migrate` runs the shared migrations and those of its own database, in one order of versions; a version written both
+for every database and for one stops it. The tests run SQLite's on their database in memory and PostgreSQL's in
+`PostgreSQLContainer()`, each checked against the entities, and stop when the two databases do not reach the same
+versions. `make_migration` writes into the directory of the database it compares with; on PostgreSQL it writes
+SQLite's version too, from a database in memory that ran SQLite's migrations. A change SQLite cannot make in place
+(another type of a column) still needs a hand there.
+
+```text
+games/migrations/
+├── V1__create_games.sql                 every database
+├── postgresql/V2__add_a_partial_index.sql
+└── sqlite/V2__add_a_partial_index.sql
+```
 
 **Moving an existing database to snakeboot.** An application that leaves another framework (Django, or snakeboot
 before 0.8) keeps its schema and its data where they are: no export, no import.

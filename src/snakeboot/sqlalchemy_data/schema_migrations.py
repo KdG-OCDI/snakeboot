@@ -1,4 +1,5 @@
 import hashlib
+import itertools
 import logging
 import re
 import sys
@@ -19,6 +20,10 @@ logger = logging.getLogger(__name__)
 
 LOCATION: Final = "migrations"
 """The directory, next to the module of an entity, that holds the SQL migrations of its tables."""
+
+DIALECTS: Final = ("postgresql", "sqlite")
+"""The databases whose own directory a migrations directory may hold, like the `{vendor}` of Flyway's locations:
+`migrations/postgresql/V3__*.sql` runs on PostgreSQL only, `migrations/sqlite/V3__*.sql` on SQLite only."""
 
 HISTORY_TABLE: Final = "snakeboot_schema_history"
 """The table that remembers which migrations ran, like Flyway's `flyway_schema_history`."""
@@ -103,10 +108,22 @@ def migration_locations(entity_types: Iterable[type]) -> list[Path]:
     return sorted({Path(module.__file__ or "").parent / LOCATION for module in modules})
 
 
-def migrations_in(locations: Iterable[Path]) -> list[Migration]:
-    """Returns every migration in `locations`, by version; a wrong name or a version written twice stops the start."""
+def migrations_in(locations: Iterable[Path], dialect: str | None = None) -> list[Migration]:
+    """Returns every migration in `locations` that runs on a database of `dialect`, by version.
+
+    Those of a location itself run on every database, and those of its directory named after `dialect` (`postgresql`,
+    `sqlite`) on that one only, like Flyway's `{vendor}`: an application on PostgreSQL in production and on SQLite on a
+    desktop writes a migration that their SQL differs on twice, and a portable one once. A wrong name, or a version
+    written twice for one database, stops the start.
+    """
+    directories = [
+        directory
+        for location in locations
+        for directory in (location, *([location / dialect] if dialect in DIALECTS else []))
+        if directory.is_dir()
+    ]
     found: dict[tuple[int, ...], Migration] = {}
-    for path in sorted(path for location in locations if location.is_dir() for path in location.glob("*.sql")):
+    for path in sorted(path for directory in directories for path in directory.glob("*.sql")):
         named = MIGRATION_FILE.fullmatch(path.name)
         if named is None:
             raise InvalidMigrationError(f"{path}: a migration is named V<version>__<description>.sql.")
@@ -115,6 +132,25 @@ def migrations_in(locations: Iterable[Path]) -> list[Migration]:
             raise InvalidMigrationError(f"Two migrations have version {migration.label}: {earlier.path} and {path}.")
         found[migration.version] = migration
     return [found[version] for version in sorted(found)]
+
+
+def refuse_dialects_apart(locations: Iterable[Path]) -> None:
+    """Raises `InvalidMigrationError` when the databases whose directories `locations` hold reach different versions.
+
+    Where a migrations directory holds `postgresql/` and `sqlite/`, every version is written for both, or for every
+    database at once: otherwise one edition of the application would miss a change of the schema. The tests check it,
+    as each runs on one database.
+    """
+    places = list(locations)
+    written = [dialect for dialect in DIALECTS if any((location / dialect).is_dir() for location in places)]
+    versions = {dialect: {migration.label for migration in migrations_in(places, dialect)} for dialect in written}
+    for dialect, others in itertools.combinations(written, 2):
+        if missing := sorted(versions[dialect] ^ versions[others]):
+            raise InvalidMigrationError(
+                f"The migrations of {dialect} and {others} reach different versions: {', '.join(missing)} is written "
+                f"for one of them only. Write each version for both, in migrations/{dialect}/ and "
+                f"migrations/{others}/, or once in migrations/ for every database."
+            )
 
 
 class SchemaMigrations:

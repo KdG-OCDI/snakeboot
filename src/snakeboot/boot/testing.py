@@ -466,7 +466,11 @@ def _test_database(
     from snakeboot.data import ENTITY_ATTRIBUTE  # noqa: PLC0415  # reason: only an application with a database
     from snakeboot.sqlalchemy_data import Database  # noqa: PLC0415  # reason: as above
     from snakeboot.sqlalchemy_data.schema_entities import entities_of_the_schema  # noqa: PLC0415  # reason: as above
-    from snakeboot.sqlalchemy_data.schema_migrations import migration_locations, migrations_in  # noqa: PLC0415  # reason: as above
+    from snakeboot.sqlalchemy_data.schema_migrations import (  # noqa: PLC0415  # reason: as above
+        migration_locations,
+        migrations_in,
+        refuse_dialects_apart,
+    )
     from snakeboot.sqlalchemy_data.testing import in_memory_database, postgresql_database  # noqa: PLC0415  # reason: as above
 
     if Database in overrides:
@@ -476,9 +480,11 @@ def _test_database(
         return {Database: in_memory_database(entity_types, migrations=())}
     sliced = context.application is not migrated
     every_entity = ComponentScan.of(migrated).classes_marked(ENTITY_ATTRIBUTE) if sliced else entity_types
-    migrations = migrations_in(migration_locations(every_entity))
+    locations = migration_locations(every_entity)
+    refuse_dialects_apart(locations)
     if environment.database is None:
-        return {Database: in_memory_database(entity_types, migrations=migrations)}
+        return {Database: in_memory_database(entity_types, migrations=migrations_in(locations, "sqlite"))}
+    migrations = migrations_in(locations, "postgresql")
     return {Database: postgresql_database(environment.database.image, entity_types, migrations=migrations)}
 
 
