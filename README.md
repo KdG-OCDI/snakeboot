@@ -21,6 +21,7 @@ applications. The one library an application does share with snakeboot is Pydant
 | `@transactional`, `Propagation`, `after_commit` | `@Transactional`, `Propagation`, `TransactionSynchronization.afterCommit` | nothing |
 | `@application_root`, `ComponentScan` | `@SpringBootApplication`, `@ComponentScan` | nothing |
 | `@component`, `@service`, `@repository`, `@bean`, `Qualifier` | `@Component`, `@Service`, `@Repository`, `@Bean`, `@Qualifier` | wireup |
+| `scope="request"`, `RequestScopeNotActiveError` | `@RequestScope`, Spring's scoped proxy | wireup |
 | `ApplicationEventPublisher`, `@event_listener`, `@transactional_event_listener` | the same names | wireup |
 | `@application_module_listener`, the event publication registry | Spring Modulith's `@ApplicationModuleListener`, `EventPublicationRegistry` (a transactional outbox) | wireup; `snakeboot[data]` for the registry |
 | `@configuration_properties`, `Section`, `application-<profile>.toml` | `@ConfigurationProperties`, profiles | `snakeboot[configuration]` |
@@ -149,6 +150,28 @@ def http_client(properties: DownloadProperties) -> HttpClient: ...
 
 @bean
 def template_opener(client: HttpClient) -> OpenerDirector: ...  # not: http_client(...)
+```
+
+**One per call.** `scope="request"` on a stereotype builds a component once per HTTP call instead of once, like
+`@RequestScope`: the first time the call uses it, and it is dropped when the call ends. A component built once
+receives a proxy that hands every attribute to the call's own instance, so a per-call cache, or a choice made once per
+call from the caller (`SecurityContext.current()` in the constructor), is injected like any other component, without
+`contextvars` of the application's own. Outside an HTTP call (a command, a listener, a scheduled method) the proxy
+raises `RequestScopeNotActiveError`, as Spring says "Scope 'request' is not active"; a test opens a scope of its own
+with `with app.request_scope():`. The proxy hands over attributes and methods, not Python's operators.
+
+```python
+@repository(as_type=CanonicalDatasetPort, scope="request")
+class RequestScopedDatasetCache(CanonicalDatasetPort):
+    def __init__(self, datasets: DatasetStore) -> None:
+        self._read: dict[str, Dataset] = {}  # read once per call, however often the call asks
+
+
+@component(scope="request")
+class ReferenceDataChoice:
+    def __init__(self) -> None:
+        caller = SecurityContext.current()
+        self.version = "draft" if caller is not None and caller.has_role("admin") else "published"
 ```
 
 A controller, a listener, a command, a `Lifecycle` and a section are components by their own decorator or base class
@@ -716,7 +739,9 @@ hsts = "max-age=31536000; includeSubDomains"   # behind a proxy that speaks TLS
 referrer_policy = "same-origin"
 ```
 
-The policy goes on every answer but Swagger UI's page, whose scripts come from a CDN.
+The policy goes on every answer but Swagger UI's page, whose scripts come from a CDN. The health answers the platform's
+probes whatever host name they use (the container's address, `localhost`), as Spring Boot filters no hosts; every
+other path answers only the names of `[server] allowed_hosts`.
 
 **What runs beside the requests.** When `serve` starts the server, and in each of its processes, every `Lifecycle`
 component starts, like a `SmartLifecycle` bean, and

@@ -68,3 +68,13 @@ def test_swagger_ui_s_page_goes_without_the_policy_its_cdn_would_break() -> None
 def test_a_value_no_header_can_carry_stops_the_start(key: str, value: str) -> None:
     with pytest.raises(ValidationError, match=key):
         SecurityHeadersProperties.model_validate({key: value})
+
+
+def test_the_probes_answer_any_host_and_the_rest_only_the_allowed_ones() -> None:
+    client = client_of(allowed_hosts=["studio.example.com"])
+
+    assert client.get("/health/liveness", headers={"Host": "10.0.3.7:8000"}).status_code == 200
+    assert client.get("/health", headers={"Host": "localhost"}).status_code == 200
+    assert client.get("/metrics", headers={"Host": "localhost"}).status_code == 400
+    assert client.get("/api/campaigns", headers={"Host": "localhost"}).status_code == 400
+    assert client.get("/api/campaigns", headers={"Host": "studio.example.com"}).status_code == 200

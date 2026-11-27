@@ -15,6 +15,14 @@ What an application on Django needs to move, a browser frontend served by the sa
   where it names no caching of its own, `Cache-Control: no-store`, Spring Security's defaults. `[server.headers]` adds
   `content_security_policy` (not on Swagger UI's page), `frame_options = "SAMEORIGIN"`, `hsts` and `referrer_policy`.
   **Breaking:** an answer that a page of another origin showed in a frame, or that a browser cached, no longer is.
+- **The health answers any host** (#44): `/health`, `/health/liveness` and `/health/readiness` answer the platform's
+  probes whatever host name they use, as Spring Boot filters no hosts; every other path still answers only
+  `[server] allowed_hosts`.
+- **One component per call** (#44): `scope="request"` on `@component`, `@service` or `@repository`, like
+  `@RequestScope`: built once per HTTP call, the first time the call uses it, and handed to components built once
+  through a proxy. Outside a call it raises `RequestScopeNotActiveError`; `TestApplication.request_scope()` opens one in
+  a test. Generic request interceptors, also asked in #44, are left out: what they were for, a per-call cache and a
+  per-call choice, the request scope does without one.
 - **Many and large uploads** (#42): an endpoint takes `list[UploadedFile]` for every file of one name and `list[str]`
   for every field of one name. An `UploadedFile` reads its temporary file: `open()` as a stream and `transfer_to(path)`
   without holding it in memory; `content` and `size` stay. The server keeps at most 64 KiB of one uploaded file in

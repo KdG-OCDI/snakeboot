@@ -1,5 +1,6 @@
 import inspect
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from importlib import import_module
 from types import FunctionType, ModuleType
@@ -33,6 +34,7 @@ from snakeboot.events.event_listener_markers import LISTENER_MAPPING_ATTRIBUTE, 
 from snakeboot.events.event_listener_method_processor import EventListenerMethodProcessor
 from snakeboot.events.externalized import EXTERNALIZED_ATTRIBUTE, refuse_externalized_events_nobody_sends
 from snakeboot.lifecycle.application_components import ApplicationComponents
+from snakeboot.stereotype import REQUEST_SCOPE_ATTRIBUTE, RequestScope, RequestScoped
 from snakeboot.transaction import TransactionManager, TransactionManagerRegistry
 
 APPLICATION_AUTO_CONFIGURATION: Final = (
@@ -153,6 +155,7 @@ class ApplicationContext(ApplicationComponents):
         self._container = wireup.create_sync_container(
             injectables=[
                 *(self._registrable_part_of(module) for module in modules),
+                *self._request_scoped_proxies(),
                 *additions,
                 wireup.instance(self, as_type=ApplicationComponents),
                 wireup.instance(self, as_type=ApplicationContext),
@@ -178,6 +181,16 @@ class ApplicationContext(ApplicationComponents):
             self._container.override.set(component_type, replacement)
         except WireupError as error:
             raise LookupError(f"The container has no {name} to replace: {error}") from error
+
+    @contextmanager
+    def request_scope(self) -> Iterator[None]:
+        """Opens the scope of one HTTP call: the components declared with `scope="request"` are built once in it.
+
+        The web binding opens it around every call, like Spring's `RequestContextFilter`; a test may open one around
+        code that uses such a component outside a call of the REST API.
+        """
+        with RequestScope.opened():
+            yield
 
     def install_transactions(self) -> None:
         """Makes this application's `TransactionManager` the one of every `@transactional` call, with `[database]`.
@@ -234,6 +247,20 @@ class ApplicationContext(ApplicationComponents):
             raise
         processor.register_listeners()
         refuse_externalized_events_nobody_sends(self.scan.classes_marked(EXTERNALIZED_ATTRIBUTE), processor.listeners)
+
+    def _built(self) -> SyncContainer:
+        if self._container is None:
+            raise LookupError("The application is not started yet, or closed: refresh() builds its container.")
+        return self._container
+
+    def _request_scoped_proxies(self) -> list[object]:
+        # The container builds a request-scoped class itself once per call; every other component receives its proxy.
+        declarations = [
+            vars(marked)[REQUEST_SCOPE_ATTRIBUTE] for marked in self.scan.classes_marked(REQUEST_SCOPE_ATTRIBUTE)
+        ]
+        return [
+            declared.proxy_provider(self._built) for declared in declarations if isinstance(declared, RequestScoped)
+        ]
 
     def _module_names(self) -> list[str]:
         # The sections of snakeboot are declared outside the scan: their modules hold their providers.

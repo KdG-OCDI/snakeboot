@@ -1,4 +1,5 @@
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from importlib import import_module
 from types import ModuleType, TracebackType
@@ -202,6 +203,11 @@ class TestApplication:
 
         server = self._context.configuration.get(ServerProperties)
         return TestClient(self._asgi_application(), base_url=_base_url_of(server))
+
+    def request_scope(self) -> AbstractContextManager[None]:
+        """Opens the scope of one HTTP call around code a test runs outside one, like the request Spring's
+        `ServletTestExecutionListener` sets up: the components declared with `scope="request"` are built once in it."""
+        return self._context.request_scope()
 
     def local_server(self) -> LocalServer:
         """Serves the application over HTTP on a free port, the first time it is asked, and returns the server.

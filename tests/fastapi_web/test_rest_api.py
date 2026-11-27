@@ -241,8 +241,8 @@ def server(*, allowed_hosts: tuple[str, ...], debug: bool = False) -> ServerProp
 def test_the_server_answers_only_its_allowed_hosts(container: wireup.SyncContainer) -> None:
     api: FastAPI = rest_api(GreetingApplication, container.get, server=server(allowed_hosts=("games.example",)))
 
-    assert TestClient(api).get("/health").status_code == 400
-    assert TestClient(api, base_url="http://games.example").get("/health").status_code == 200
+    assert TestClient(api).get("/api/greetings/Ann").status_code == 400
+    assert TestClient(api, base_url="http://games.example").get("/api/greetings/Ann").status_code == 200
 
 
 def test_the_server_s_debug_turns_on_fastapi_s_debug(container: wireup.SyncContainer) -> None:

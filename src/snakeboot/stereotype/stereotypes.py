@@ -4,6 +4,8 @@ from typing import Any, Final, overload
 
 from wireup import injectable
 
+from snakeboot.stereotype.request_scope import Scope, declare_request_scoped
+
 STEREOTYPE_ATTRIBUTE: Final = "__snakeboot_stereotype__"
 """The mark a stereotype leaves on its class: the `Stereotype` it declared, which `ComponentScan.classes_marked`
 finds."""
@@ -30,8 +32,17 @@ class InvalidComponentError(TypeError):
 @overload
 def component[C: type](component_class: C, /) -> C: ...
 @overload
-def component[C: type](*, as_type: type[Any] | None = None, qualifier: str | None = None) -> Callable[[C], C]: ...
-def component(component_class: Any = None, /, *, as_type: type[Any] | None = None, qualifier: str | None = None) -> Any:
+def component[C: type](
+    *, as_type: type[Any] | None = None, qualifier: str | None = None, scope: Scope = "singleton"
+) -> Callable[[C], C]: ...
+def component(
+    component_class: Any = None,
+    /,
+    *,
+    as_type: type[Any] | None = None,
+    qualifier: str | None = None,
+    scope: Scope = "singleton",
+) -> Any:
     """Declares a component of the container, like Spring's `@Component`.
 
     The class is created once, its constructor receives its dependencies by type, and the application refuses to
@@ -44,28 +55,55 @@ def component(component_class: Any = None, /, *, as_type: type[Any] | None = Non
 
         @component(as_type=ClockPort)
         class SystemClock(ClockPort): ...
+
+    `scope="request"` makes one instance per HTTP call instead of one for the application, like Spring's
+    `@RequestScope`: built the first time the call uses it, dropped when the call ends. A component built once
+    receives a proxy that hands every attribute to the call's own instance, so a per-call cache, or a choice made
+    once per call from the signed-in caller (`SecurityContext.current()` in its constructor), is injected like any
+    other component. Outside an HTTP call (a command, a listener, a scheduled method) the proxy raises
+    `RequestScopeNotActiveError`. The proxy hands over attributes and methods, not Python's operators (`len`, `in`,
+    `[]`): give such a component methods.
+
+        @component(scope="request")
+        class DatasetCache: ...
     """
-    return _declared(Stereotype.COMPONENT, component_class, as_type=as_type, qualifier=qualifier)
+    return _declared(Stereotype.COMPONENT, component_class, as_type=as_type, qualifier=qualifier, scope=scope)
 
 
 @overload
 def service[C: type](service_class: C, /) -> C: ...
 @overload
-def service[C: type](*, as_type: type[Any] | None = None, qualifier: str | None = None) -> Callable[[C], C]: ...
-def service(service_class: Any = None, /, *, as_type: type[Any] | None = None, qualifier: str | None = None) -> Any:
+def service[C: type](
+    *, as_type: type[Any] | None = None, qualifier: str | None = None, scope: Scope = "singleton"
+) -> Callable[[C], C]: ...
+def service(
+    service_class: Any = None,
+    /,
+    *,
+    as_type: type[Any] | None = None,
+    qualifier: str | None = None,
+    scope: Scope = "singleton",
+) -> Any:
     """Declares a use case or a service of the application layer, like Spring's `@Service`.
 
     It is a `@component` by another name: the name tells the reader, and an architecture test, what the class is.
     """
-    return _declared(Stereotype.SERVICE, service_class, as_type=as_type, qualifier=qualifier)
+    return _declared(Stereotype.SERVICE, service_class, as_type=as_type, qualifier=qualifier, scope=scope)
 
 
 @overload
 def repository[C: type](repository_class: C, /) -> C: ...
 @overload
-def repository[C: type](*, as_type: type[Any] | None = None, qualifier: str | None = None) -> Callable[[C], C]: ...
+def repository[C: type](
+    *, as_type: type[Any] | None = None, qualifier: str | None = None, scope: Scope = "singleton"
+) -> Callable[[C], C]: ...
 def repository(
-    repository_class: Any = None, /, *, as_type: type[Any] | None = None, qualifier: str | None = None
+    repository_class: Any = None,
+    /,
+    *,
+    as_type: type[Any] | None = None,
+    qualifier: str | None = None,
+    scope: Scope = "singleton",
 ) -> Any:
     """Declares an adapter that keeps and finds the objects of the domain, like Spring's `@Repository`.
 
@@ -73,7 +111,7 @@ def repository(
     interface that extends `CrudRepository` needs none: snakeboot implements it and that implementation is its
     component.
     """
-    return _declared(Stereotype.REPOSITORY, repository_class, as_type=as_type, qualifier=qualifier)
+    return _declared(Stereotype.REPOSITORY, repository_class, as_type=as_type, qualifier=qualifier, scope=scope)
 
 
 def stereotype_of(component_class: type) -> Stereotype | None:
@@ -82,10 +120,17 @@ def stereotype_of(component_class: type) -> Stereotype | None:
     return declared if isinstance(declared, Stereotype) else None
 
 
-def _declared(stereotype: Stereotype, target: Any, *, as_type: type[Any] | None, qualifier: str | None) -> Any:
+def _declared(
+    stereotype: Stereotype, target: Any, *, as_type: type[Any] | None, qualifier: str | None, scope: Scope
+) -> Any:
+    if scope not in {"singleton", "request"}:
+        raise InvalidComponentError(f'The scope of a component is "singleton" or "request", got {scope!r}.')
+
     def declare(component_class: Any) -> Any:
         _check(stereotype, component_class, as_type)
         setattr(component_class, STEREOTYPE_ATTRIBUTE, stereotype)
+        if scope == "request":
+            return declare_request_scoped(component_class, as_type=as_type, qualifier=qualifier)
         return injectable(as_type=as_type, qualifier=qualifier)(component_class)
 
     return declare if target is None else declare(target)

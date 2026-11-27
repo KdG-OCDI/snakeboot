@@ -4,18 +4,25 @@ from typing import Any, Final
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.middleware.cors import CORSMiddleware
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse, Response
 
 from snakeboot.actuator import Actuator
 from snakeboot.component_scan import ComponentScan, application_package
 from snakeboot.configuration import CorsProperties, ServerProperties
-from snakeboot.fastapi_web.actuator_endpoints import HEALTH_PATH, METRICS_PATH, add_actuator
+from snakeboot.fastapi_web.actuator_endpoints import (
+    HEALTH_PATH,
+    LIVENESS_PATH,
+    METRICS_PATH,
+    READINESS_PATH,
+    add_actuator,
+)
 from snakeboot.fastapi_web.bearer_token import BearerToken, ComponentResolver
 from snakeboot.fastapi_web.event_stream import EventStreamResponse
 from snakeboot.fastapi_web.fastapi_endpoint_factory import ErrorAnswer, FastApiEndpointFactory
 from snakeboot.fastapi_web.file_download_response import file_download_documentation
 from snakeboot.fastapi_web.observation import RequestMetricsMiddleware, TracingMiddleware
+from snakeboot.fastapi_web.probed_hosts import ProbedTrustedHostMiddleware
+from snakeboot.fastapi_web.request_scope import RequestScopeMiddleware
 from snakeboot.fastapi_web.security_headers import SecurityHeadersMiddleware
 from snakeboot.fastapi_web.static_resources import StaticResources, static_location_of
 from snakeboot.fastapi_web.upload_limits import DEFAULT_MAX_UPLOAD_PARTS, UploadLimits
@@ -39,6 +46,9 @@ API_PREFIX: Final = "/api"
 
 DOCS_PATH: Final = f"{API_PREFIX}/docs"
 """Swagger UI's page, whose scripts come from a CDN: the one page without the application's Content-Security-Policy."""
+
+PROBE_PATHS: Final = frozenset({HEALTH_PATH, LIVENESS_PATH, READINESS_PATH})
+"""What the platform's probes ask, under whatever host name: they answer outside `[server] allowed_hosts`."""
 
 RESERVED_PATHS: Final = (API_PREFIX, HEALTH_PATH, METRICS_PATH)
 """Where no static file and no page of a single-page frontend answers: what no route there answers is not found."""
@@ -84,8 +94,10 @@ def rest_api(
 
     Beside the API it serves the health and the metrics of `actuator` (`/health`, `/health/liveness`,
     `/health/readiness`, `/metrics`), runs every call in a span of its trace, and times it. Every answer carries the
-    security headers of `[server.headers]`. The files of `static/` in the application package answer where no route
-    does, with its `index.html` for the paths of a single-page frontend.
+    security headers of `[server.headers]`, and the health answers the platform's probes whatever host they name. The
+    files of `static/` in the application package answer where no route does, with its `index.html` for the paths of
+    a single-page frontend. Every call runs in a request scope of its own, for the components declared with
+    `scope="request"`.
     """
     scanned = ControllerScan(ComponentScan.of(application)).find()
     api = FastAPI(
@@ -109,7 +121,10 @@ def rest_api(
     # Starlette runs the middleware added last first: the timing sees every answer, the span every log line, and every
     # answer, a refusal included, carries the security headers.
     if server is not None:
-        api.add_middleware(TrustedHostMiddleware, allowed_hosts=list(server.allowed_hosts))
+        api.add_middleware(
+            ProbedTrustedHostMiddleware, allowed_hosts=list(server.allowed_hosts), probe_paths=PROBE_PATHS
+        )
+    api.add_middleware(RequestScopeMiddleware)
     if cors is not None:
         api.add_middleware(
             CORSMiddleware,
