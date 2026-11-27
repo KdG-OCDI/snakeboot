@@ -1,7 +1,7 @@
 # Changelog
 
 snakeboot follows [semantic versioning](https://semver.org/). While the version starts with `0.`,
-a minor release may break the API: pin `snakeboot>=0.20,<0.21`.
+a minor release may break the API: pin `snakeboot>=0.21,<0.22`.
 
 ## 0.21.0
 
@@ -52,6 +52,8 @@ What an application on Django needs to move, a browser frontend served by the sa
 - `ConditionalModules` takes a tuple of sections that must all be there, and a nested table (`SessionProperties`) as a
   condition. `ControllerScan.find(sessions=...)`, `add_routes(..., limits=...)` and the `authentication` and `guard`
   of `FastApiEndpointFactory` are what the binding needs for the above.
+- Not in this release: signing in with OpenID Connect as a client (#46). An application keeps its own code for it, on
+  `Session` and `Redirect`.
 
 ## 0.20.0
 
