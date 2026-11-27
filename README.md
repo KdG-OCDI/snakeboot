@@ -31,6 +31,7 @@ applications. The one library an application does share with snakeboot is Pydant
 | `Principal`, `BearerAuthentication` | `@AuthenticationPrincipal`, a `SecurityFilterChain` bean | `snakeboot[web]` |
 | `@roles_allowed`, `Principal.roles`, `SecurityContext` | `@RolesAllowed`, `hasRole`, `SecurityContextHolder` | `snakeboot[web]` |
 | `[cors]`, `CorsProperties` | a `CorsRegistry` | `snakeboot[web]` |
+| `[server.session]`, `Session`, `Redirect` | `HttpSession` with Spring Session JDBC, Spring Security's `CookieCsrfTokenRepository`, `"redirect:/"` | `snakeboot[web]`; `snakeboot[data]` for the table |
 | `[server.headers]`, `static/` | Spring Security's `headers()`, static resources in `classpath:/static/` | `snakeboot[web]` |
 | `/health`, `/health/liveness`, `/health/readiness`, `HealthIndicator` | Actuator's health endpoint and probes, `HealthIndicator` | `snakeboot[web]` |
 | `/metrics`, `MeterRegistry` | Actuator's `/actuator/prometheus`, Micrometer | `snakeboot[web]` |
@@ -720,6 +721,49 @@ token only when the signature, the issuer, the audience and the expiry are right
 its roles are Keycloak's realm roles, its client roles for the audience, and a plain `roles` claim (override
 `roles_of` for another authorization server).
 
+**Sign-in sessions.** A frontend in a browser keeps no token where a script can read it: with the table
+`[server.session]` a person signs in once and stays signed in through a cookie, like Spring Session with Spring
+Security. An endpoint takes the browser's `Session` as a parameter, like Spring MVC's `HttpSession`, and
+`session.sign_in(principal)` signs a principal in under a new session id, against session fixation; every later call
+of the browser is made by that principal, as with a bearer token, its `@roles_allowed` included, until
+`session.sign_out()` or the timeout. A `Redirect` sends the browser on, after an e-mailed link or the callback of an
+identity provider. A few attributes travel with the session, signed in or not (`get`, `set`, `remove`), such as the
+state of a sign-in under way. An endpoint that takes a `Session` without the table stops the start.
+
+```python
+@route.post("/sign-in", public=True, status=204)
+def sign_in(self, body: SignInDTO, session: Session) -> None:
+    session.sign_in(self._accounts.verify(body.email, body.password))  # a Principal, with its roles
+
+
+@route.get("/sign-in/link", public=True)
+def follow_link(self, token: str, session: Session) -> Redirect:
+    session.sign_in(self._links.verify(token))
+    return Redirect("/")  # 302 Found; Redirect("/", status=303) after a form's POST
+```
+
+```toml
+[server.session]              # every key optional
+timeout = "P30D"              # after the last call, sliding; 30 minutes without it
+absolute_timeout = "P90D"     # after the sign-in, however active; none without it
+cookie_name = "SESSION"
+secure = true                 # HTTPS only; false for a trial over plain HTTP
+same_site = "lax"             # or "strict"
+```
+
+The session cookie is `HttpOnly`; the server keeps the session, with `[database]` in the table `snakeboot_session`,
+which then belongs to the schema (`make_migration` writes it), so a session outlives a restart and every process sees
+it, and in the memory of the process without one. The store keeps a session by the SHA-256 of its id, never the id. An
+unsafe call (POST, PUT, PATCH, DELETE) of a session carries its CSRF token, like Spring Security's
+`CookieCsrfTokenRepository`: the page's script reads the cookie `XSRF-TOKEN` and sends it back in the header
+`X-XSRF-TOKEN` (axios and Angular do it by themselves); without it the call is refused with 403
+`{"code": "invalid_csrf_token", ...}`. An unsafe call from a page of another origin (its `Origin`, or
+`Sec-Fetch-Site: cross-site`) is refused with 403 `{"code": "cross_origin_request", ...}`, a sign-in included; the
+origins of `[cors]` count as the application's own. The check compares `Origin` with the call's `Host`, so a proxy in
+front passes the `Host` on, as Traefik does and nginx with `proxy_set_header Host $host`. Both are errors an advice may answer. A call with a bearer token
+needs neither, where the API takes bearer tokens: a page of another site cannot make a browser send one. A session
+slides on at most once a minute, so a busy browser writes no row per call.
+
 **Static resources and security headers.** The files of `static/` in the application package answer where no route
 does, like Spring Boot's static resources: a frontend built into it is served by the same origin as its API, so it
 needs no CORS. With a `static/index.html`, `/` answers it, and so does every other path outside `/api`, `/health` and
@@ -995,7 +1039,9 @@ parameters stay pytest's fixtures. Every test gets an application of its own, wi
 so nothing needs to be emptied between tests, where Spring keeps one context.
 
 * `signed_in_as("ann", roles={"customer"})` are the headers of a call by ann, like spring-security-test's `jwt()`: the
-  application of a test accepts them next to its own tokens, and its own `@roles_allowed` decide. Keycloak never runs.
+  application of a test accepts them next to its own tokens or sessions, and its own `@roles_allowed` decide. Keycloak
+  never runs. A test of the sign-in itself calls its endpoint: the client keeps the cookies, as a browser does, and
+  sends `X-XSRF-TOKEN` with the value of `client.cookies["XSRF-TOKEN"]`; with secure cookies it calls over `https://`.
 * `when(...)` and `verify(...)` are Mockito's, in the types of the port: `then_return("no")` where the port returns a
   `bool`, or `called_once_with` with an argument of the wrong type, is refused by the type checker.
 * `@application_test(profile="test", properties={"scheduling.auto_startup": False})` activates a profile, like
@@ -1065,7 +1111,7 @@ unless a test asks otherwise. So know what a test of snakeboot shows, and what i
 | Cache | Redis | `InMemoryCache`, emptied |
 | Broker | RabbitMQ | `InProcessRabbitTemplate`, emptied: delivered after the commit, in the sender's thread |
 | `@application_module_listener` | a thread pool, after the commit | the caller's thread, after the commit (`SyncTaskExecutor`) |
-| Callers | tokens of the `BearerAuthentication` | those tokens, and `signed_in_as(...)` |
+| Callers | tokens of the `BearerAuthentication`, or sessions | those, and `signed_in_as(...)` |
 | Components | built once | built once per kept application; test components and mocks per test |
 
 A test passes deterministically where production runs concurrently. It does not show that two requests may run at

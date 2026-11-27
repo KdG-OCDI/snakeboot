@@ -235,6 +235,7 @@ def server(*, allowed_hosts: tuple[str, ...], debug: bool = False) -> ServerProp
         max_upload_parts=None,
         banner=None,
         headers=None,
+        session=None,
     )
 
 

@@ -31,6 +31,7 @@ def client_of(application: type, *, max_upload_size: int | None = None) -> TestC
         max_upload_parts=None,
         banner=None,
         headers=None,
+        session=None,
     )
     return TestClient(rest_api(application, lambda component: component(), server=server))
 

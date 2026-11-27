@@ -65,24 +65,30 @@ class ControllerScan:
 
     Like Spring, it refuses to start on an ambiguous API: two endpoints for the same HTTP method and path, two
     advice methods for the same error type, or two authentications. An endpoint that asks for a `Principal` or names
-    roles while nobody authenticates its calls stops the start too, and so does one that takes an `UploadedFile` on
-    a GET or DELETE, whose call carries no body, or names `produces` but answers with something else than a
-    `FileDownload`.
+    roles while nobody authenticates its calls stops the start too, and so does one that takes a `Session` in an
+    application without sessions, one that takes an `UploadedFile` on a GET or DELETE, whose call carries no body, or
+    one that names `produces` but answers with something else than a `FileDownload`.
     """
 
     def __init__(self, component_scan: ComponentScan) -> None:
         self._component_scan = component_scan
 
-    def find(self) -> ScannedControllers:
-        """Returns the API the component scan declares, after checking it."""
+    def find(self, *, sessions: bool = False) -> ScannedControllers:
+        """Returns the API the component scan declares, after checking it.
+
+        `sessions` says whether the application keeps sign-in sessions (`[server.session]`): then a session signs its
+        callers in as a `BearerAuthentication` does, and an endpoint may take a `Session`.
+        """
         controllers = self._component_scan.classes_marked(CONTROLLER_MAPPING_ATTRIBUTE)
         advices = self._component_scan.classes_marked(ADVICE_MARKER_ATTRIBUTE)
         endpoints = [endpoint for controller in controllers for endpoint in self._endpoints_of(controller)]
         self._refuse_roles_on_what_is_no_endpoint(controllers)
         authentication = self._authentication()
+        authenticated = authentication is not None or sessions
         _refuse_ambiguous_routes(endpoints)
-        _refuse_principals_nobody_supplies(endpoints, authenticated=authentication is not None)
-        _refuse_roles_nobody_checks(endpoints, authenticated=authentication is not None)
+        _refuse_sessions_nobody_keeps(endpoints, sessions=sessions)
+        _refuse_principals_nobody_supplies(endpoints, authenticated=authenticated)
+        _refuse_roles_nobody_checks(endpoints, authenticated=authenticated)
         _refuse_misplaced_files(endpoints)
         error_handlers = [handler for advice in advices for handler in self._error_handlers_of(advice)]
         _refuse_ambiguous_error_handlers(error_handlers)
@@ -167,7 +173,8 @@ def _refuse_principals_nobody_supplies(endpoints: Sequence[DeclaredEndpoint], *,
             )
         if not authenticated:
             raise InvalidRestControllerError(
-                f"{endpoint.name} asks for a Principal, but the component scan declares no BearerAuthentication."
+                f"{endpoint.name} asks for a Principal, but the component scan declares no BearerAuthentication "
+                "and [server.session] keeps no sign-in sessions."
             )
 
 
@@ -187,7 +194,17 @@ def _refuse_roles_nobody_checks(endpoints: Sequence[DeclaredEndpoint], *, authen
     for endpoint in endpoints:
         if endpoint.roles and not authenticated:
             raise InvalidRestControllerError(
-                f"{endpoint.name} names roles, but the component scan declares no BearerAuthentication."
+                f"{endpoint.name} names roles, but the component scan declares no BearerAuthentication and "
+                "[server.session] keeps no sign-in sessions."
+            )
+
+
+def _refuse_sessions_nobody_keeps(endpoints: Sequence[DeclaredEndpoint], *, sessions: bool) -> None:
+    for endpoint in endpoints:
+        if endpoint.signature.session_parameters and not sessions:
+            raise InvalidRestControllerError(
+                f"{endpoint.name} takes a Session, but the application keeps no sign-in sessions: add the table "
+                "[server.session] to application.toml."
             )
 
 

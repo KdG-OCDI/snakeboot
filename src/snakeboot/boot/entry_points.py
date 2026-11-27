@@ -12,6 +12,7 @@ from snakeboot.configuration import (
     DatabaseProperties,
     RabbitProperties,
     ServerProperties,
+    SessionProperties,
 )
 from snakeboot.lifecycle.application_lifecycle import ApplicationLifecycle
 from snakeboot.lifecycle.lifecycle_asgi_application import LifecycleAsgiApplication
@@ -32,11 +33,14 @@ CONDITIONAL_MODULES: Final[ConditionalModules] = {
     ),
     RabbitProperties: ("snakeboot.rabbitmq.rabbitmq_injectable",),
     CacheProperties: ("snakeboot.redis_cache.redis_cache_injectable",),
+    SessionProperties: ("snakeboot.session.session_injectable",),
+    (SessionProperties, DatabaseProperties): ("snakeboot.session.session_record",),
 }
 """Which binding joins the container for which table, like Spring Boot's conditional auto-configuration.
 
 `[server]` brings `serve`. `[database]` brings the event publication registry of the `@application_module_listener`
-methods, the offsets of the stream listeners and the locks of `@scheduler_lock` with it. An application without
+methods, the offsets of the stream listeners and the locks of `@scheduler_lock` with it. `[server.session]` brings the
+store of the sign-in sessions, in the table `snakeboot_session` with `[database]`. An application without
 `[database]` imports no SQLAlchemy, one without `[rabbitmq]` no pika, one without `[cache]` no Redis client.
 """
 

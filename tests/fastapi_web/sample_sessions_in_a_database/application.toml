@@ -1,0 +1,14 @@
+[server]
+host = "127.0.0.1"
+port = 8000
+workers = 1
+debug = false
+allowed_hosts = ["studio.example"]
+log_level = "WARNING"
+
+[server.session]
+timeout = "P30D"
+absolute_timeout = "P90D"
+
+[database]
+file = "never-opened-in-a-test.sqlite3"

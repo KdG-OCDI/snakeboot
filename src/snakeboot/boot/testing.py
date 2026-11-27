@@ -29,7 +29,7 @@ from snakeboot.lifecycle.lifecycle_asgi_application import LifecycleAsgiApplicat
 from snakeboot.rest import BearerAuthentication
 from snakeboot.rest.bearer_authentication import AUTHENTICATION_MARKER_ATTRIBUTE
 from snakeboot.rest.rest_controller_mappings import ADVICE_MARKER_ATTRIBUTE, CONTROLLER_MAPPING_ATTRIBUTE
-from snakeboot.security import Principal
+from snakeboot.security import InMemorySessionRepository, Principal, SessionRepository
 from snakeboot.testing.environment import TestEnvironment
 from snakeboot.testing.published_events import PublishedEvents
 from snakeboot.testing.signed_in_tokens import signed_in_principal
@@ -316,18 +316,21 @@ class TestApplication:
             authentication = self._context.get(BearerAuthentication)
         except LookupError:  # an API without authentication
             return
-        self._context.replace_component(BearerAuthentication, _SignedInTokens(authentication))
+        if not isinstance(authentication, _SignedInTokens):  # an API with sign-in sessions alone has the test's own
+            self._context.replace_component(BearerAuthentication, _SignedInTokens(authentication))
 
 
 class _SignedInTokens(BearerAuthentication, component=False):
     """The application's own authentication, which in a test also accepts the tokens of `signed_in_as`."""
 
-    def __init__(self, authentication: BearerAuthentication) -> None:
+    def __init__(self, authentication: BearerAuthentication | None) -> None:
         self._authentication = authentication
 
     @override
     def authenticate(self, token: str) -> Principal | str | None:
-        return signed_in_principal(token) or self._authentication.authenticate(token)
+        if (principal := signed_in_principal(token)) is not None:
+            return principal
+        return self._authentication.authenticate(token) if self._authentication is not None else None
 
 
 _SLICE_HINT: Final = (
@@ -390,6 +393,9 @@ def _test_extras(context: ApplicationContext) -> tuple[dict[type, object], list[
     events = PublishedEvents()
     extras: dict[type, object] = {PublishedEvents: events}
     additions = [_recording(events)]
+    if _keeps_sessions(context) and not context.scan.classes_marked(AUTHENTICATION_MARKER_ATTRIBUTE):
+        # An API with sign-in sessions alone takes no bearer token; in a test it takes those of `signed_in_as`.
+        additions.append(wireup.instance(_SignedInTokens(None), as_type=BearerAuthentication))
     if OAuth2Properties in context.configuration.sections:
         issuer, signing_keys = _authorization_server(context.configuration.get(OAuth2Properties))
         extras[type(issuer)] = issuer
@@ -429,6 +435,8 @@ def _test_services(
         services |= _test_database(context, environment, overrides, migrated=migrated)
     if CacheProperties in sections and Cache not in overrides:
         services[Cache] = InMemoryCache()
+    if _keeps_sessions(context) and DatabaseProperties not in sections and SessionRepository not in overrides:
+        services[SessionRepository] = InMemorySessionRepository()
     if RabbitProperties in sections:
         services |= _in_process_rabbit(context, overrides)
     return services
@@ -543,6 +551,12 @@ def _is_web(candidate: type) -> bool:
     return any(marker in vars(candidate) for marker in markers)
 
 
+def _keeps_sessions(context: ApplicationContext) -> bool:
+    return context.configuration.get(ServerProperties).session is not None
+
+
 def _base_url_of(server: ServerProperties) -> str:
+    # A cookie that is `Secure` goes over HTTPS only, the client of a test's included.
+    scheme = "https" if server.session is not None and server.session.secure else "http"
     host = next((host for host in server.allowed_hosts if host != "*"), "testserver")
-    return f"http://{host.replace('*.', 'test.')}"
+    return f"{scheme}://{host.replace('*.', 'test.')}"

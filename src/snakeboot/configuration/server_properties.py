@@ -5,8 +5,9 @@ from pydantic import ByteSize, model_validator
 from snakeboot.configuration.configuration_properties import configuration_properties
 from snakeboot.configuration.section import Section
 from snakeboot.configuration.security_headers_properties import SecurityHeadersProperties
+from snakeboot.configuration.session_properties import SessionProperties
 
-_OPTIONAL_KEYS = ("max_upload_size", "max_request_size", "max_upload_parts", "banner", "headers")
+_OPTIONAL_KEYS = ("max_upload_size", "max_request_size", "max_upload_parts", "banner", "headers", "session")
 
 
 @configuration_properties("server")
@@ -41,7 +42,8 @@ class ServerProperties(Section):
     call with more is an `InvalidRequestError`. The optional `banner` says whether a process that keeps running
     prints snakeboot's banner when it starts, like `spring.main.banner-mode`; without the key it does.
 
-    The optional table `[server.headers]` (`SecurityHeadersProperties`) follows: the security headers of every answer.
+    The optional tables `[server.headers]` (`SecurityHeadersProperties`) and `[server.session]` (`SessionProperties`)
+    follow: the security headers of every answer, and sign-in sessions for a browser.
     """
 
     host: str
@@ -55,6 +57,7 @@ class ServerProperties(Section):
     max_upload_parts: int | None
     banner: bool | None
     headers: SecurityHeadersProperties | None
+    session: SessionProperties | None
 
     @model_validator(mode="before")
     @classmethod

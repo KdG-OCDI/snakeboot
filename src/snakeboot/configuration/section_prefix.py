@@ -22,6 +22,11 @@ def prefix_of(model: type[Section]) -> str:
     return prefix
 
 
+def has_a_table(model: type[Section]) -> bool:
+    """Tells whether `model` is a section with a table of its own (`@configuration_properties`), not a nested one."""
+    return PREFIX_ATTRIBUTE in vars(model)
+
+
 def sections_declared_in(module: ModuleType) -> list[type[Section]]:
     """Returns the sections `module` itself declares with `@configuration_properties`, in the order of the file.
 

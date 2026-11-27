@@ -55,8 +55,12 @@ OPTIONAL_SECTIONS: Final = (
 )
 """The sections of snakeboot an application may leave out; `[server]` is the one it always has."""
 
-type ConditionalModules = Mapping[type[Section], tuple[str, ...]]
-"""Which modules join the container when the configuration has which table, like `@ConditionalOnProperty`."""
+type Condition = type[Section] | tuple[type[Section], ...]
+"""The tables a module needs: one section, or several that must all be there. A section may be a nested table, such
+as `[server.session]` (`SessionProperties`)."""
+
+type ConditionalModules = Mapping[Condition, tuple[str, ...]]
+"""Which modules join the container when the configuration has which tables, like `@ConditionalOnProperty`."""
 
 remember_which_components_are_async()
 
@@ -66,16 +70,38 @@ def component_scan_of(
 ) -> ComponentScan:
     """Returns the component scan of `application`: its modules, snakeboot's own, and those of the tables `present`.
 
-    `ApplicationContext.of` passes the sections it read. The help of the program passes the sections whose table the
-    configuration has, without reading a value, so it lists the same commands when a value is missing or invalid.
+    `ApplicationContext.of` passes the sections it read, nested tables included. The help of the program passes the
+    sections whose table the configuration has, without reading a value, so it lists the same commands when a value is
+    missing or invalid.
     """
     conditional_modules = tuple(
-        module for section, modules in conditional.items() if section in present for module in modules
+        module
+        for condition, modules in conditional.items()
+        if all(section in present for section in sections_of(condition))
+        for module in modules
     )
     scan = ComponentScan.of(application)
     return replace(
         scan, auto_configuration=(*scan.auto_configuration, *APPLICATION_AUTO_CONFIGURATION, *conditional_modules)
     )
+
+
+def sections_of(condition: Condition) -> tuple[type[Section], ...]:
+    """Returns the sections whose tables `condition` needs."""
+    return condition if isinstance(condition, tuple) else (condition,)
+
+
+def present_sections(configuration: Configuration) -> frozenset[type[Section]]:
+    """Returns the sections the configuration read, with every nested table it holds (`[server.session]`, say)."""
+    present: set[type[Section]] = set()
+    pending: list[Section] = list(configuration.sections.values())
+    while pending:
+        section = pending.pop()
+        present.add(type(section))
+        pending.extend(
+            value for name in type(section).model_fields if isinstance(value := getattr(section, name), Section)
+        )
+    return frozenset(present)
 
 
 class ApplicationContext(ApplicationComponents):
@@ -118,7 +144,9 @@ class ApplicationContext(ApplicationComponents):
             configuration.get(LoggingProperties) if LoggingProperties in configuration.sections else None
         )
         configure_logging(configuration.get(ServerProperties), logging_properties, service=package.rpartition(".")[2])
-        return cls(application, component_scan_of(application, conditional, configuration.sections), configuration)
+        return cls(
+            application, component_scan_of(application, conditional, present_sections(configuration)), configuration
+        )
 
     @classmethod
     def start(cls, application: type, conditional: ConditionalModules) -> Self:

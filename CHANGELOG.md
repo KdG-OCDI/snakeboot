@@ -7,6 +7,20 @@ a minor release may break the API: pin `snakeboot>=0.20,<0.21`.
 
 What an application on Django needs to move, a browser frontend served by the same application among them (#47).
 
+- **Sign-in sessions** (#41): with the table `[server.session]`, a browser signs in once and stays signed in through
+  an `HttpOnly` cookie, like Spring Session with Spring Security. An endpoint takes the browser's `Session` as a
+  parameter, like `HttpSession`: `sign_in(principal)` signs in under a new session id (against session fixation),
+  `sign_out()` ends it, and a few attributes travel with it, signed in or not. `timeout` slides on (at most once a
+  minute), `absolute_timeout` does not; `cookie_name`, `secure` and `same_site` shape the cookie. With `[database]` the
+  table `snakeboot_session` keeps the sessions (by the SHA-256 of their id) and belongs to the schema, so
+  `make_migration` writes it; without, the memory of the process. An unsafe call of a session carries its CSRF token,
+  like Spring Security's `CookieCsrfTokenRepository` (cookie `XSRF-TOKEN`, header `X-XSRF-TOKEN`), and no unsafe call
+  without a bearer token comes from a page of another origin: 403 `invalid_csrf_token` and `cross_origin_request`,
+  errors an advice may answer. A call with a bearer token needs neither. `signed_in_as` works on an API with sessions
+  alone; the client of a test calls over `https://` when the cookies are secure. An endpoint that takes a `Session`
+  without the table stops the start.
+- **`Redirect`** (#41): an endpoint that returns `Redirect("/")` sends the browser on, 302 by default, like
+  `"redirect:/"`.
 - **Static resources** (#43): the files of `static/` in the application package answer where no route does, like
   `classpath:/static/`, with their `ETag`; with a `static/index.html`, every path outside `/api`, `/health` and
   `/metrics` that names no file answers it (a single-page frontend), and the files of `static/assets/` are kept for a
@@ -30,6 +44,9 @@ What an application on Django needs to move, a browser frontend served by the sa
   form (`UploadTooLargeError`, whose `parameter` is then None), before its body is read when it says its size;
   `max_upload_parts` (2000 without it) the files and fields of one form, beyond which it is an invalid request.
   **Breaking:** `UploadedFile` is no dataclass any more; build it as before, from bytes, or from a binary stream.
+- `ConditionalModules` takes a tuple of sections that must all be there, and a nested table (`SessionProperties`) as a
+  condition. `ControllerScan.find(sessions=...)`, `add_routes(..., limits=...)` and the `authentication` and `guard`
+  of `FastApiEndpointFactory` are what the binding needs for the above.
 
 ## 0.20.0
 

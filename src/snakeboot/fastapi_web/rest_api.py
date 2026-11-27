@@ -8,7 +8,7 @@ from starlette.responses import JSONResponse, Response
 
 from snakeboot.actuator import Actuator
 from snakeboot.component_scan import ComponentScan, application_package
-from snakeboot.configuration import CorsProperties, ServerProperties
+from snakeboot.configuration import CorsProperties, ServerProperties, SessionProperties
 from snakeboot.fastapi_web.actuator_endpoints import (
     HEALTH_PATH,
     LIVENESS_PATH,
@@ -18,22 +18,28 @@ from snakeboot.fastapi_web.actuator_endpoints import (
 )
 from snakeboot.fastapi_web.bearer_token import BearerToken, ComponentResolver
 from snakeboot.fastapi_web.event_stream import EventStreamResponse
-from snakeboot.fastapi_web.fastapi_endpoint_factory import ErrorAnswer, FastApiEndpointFactory
+from snakeboot.fastapi_web.fastapi_endpoint_factory import CallerSecurity, ErrorAnswer, FastApiEndpointFactory
 from snakeboot.fastapi_web.file_download_response import file_download_documentation
 from snakeboot.fastapi_web.observation import RequestMetricsMiddleware, TracingMiddleware
 from snakeboot.fastapi_web.probed_hosts import ProbedTrustedHostMiddleware
 from snakeboot.fastapi_web.request_scope import RequestScopeMiddleware
 from snakeboot.fastapi_web.security_headers import SecurityHeadersMiddleware
+from snakeboot.fastapi_web.session_authentication import CallerAuthentication, SessionGuard
+from snakeboot.fastapi_web.session_cookies import SessionMiddleware
 from snakeboot.fastapi_web.static_resources import StaticResources, static_location_of
 from snakeboot.fastapi_web.upload_limits import DEFAULT_MAX_UPLOAD_PARTS, UploadLimits
 from snakeboot.openapi import openapi_definition_of
 from snakeboot.rest import (
     DEFAULT_MAX_UPLOAD_SIZE,
     UNDECLARED,
+    BearerAuthentication,
     ControllerScan,
+    CrossOriginRequestError,
     DeclaredEndpoint,
     FileDownload,
+    InvalidCsrfTokenError,
     InvalidRequestError,
+    Redirect,
     RequestProblem,
     ScannedControllers,
     ServerSentEvents,
@@ -59,8 +65,20 @@ EXPOSED_HEADERS: Final = ("Content-Disposition",)
 A page that downloads a file with `fetch` (to send its bearer token) reads the file name in `Content-Disposition`.
 """
 
-CONTENT_TOO_LARGE: Final = 413
-"""The status of an upload larger than the server takes, without an advice for it (RFC 9110's Content Too Large)."""
+REDIRECT: Final = 302
+"""The status the OpenAPI document names for an endpoint that answers with a `Redirect`: Found, its default."""
+
+FORBIDDEN: Final = 403
+"""The status of an unsafe call of a session without its CSRF token, or from a page of another origin, without an
+advice for it, as Spring Security answers an `AccessDeniedException`."""
+
+DEFAULT_ANSWERS: Final[dict[type[Exception], int]] = {
+    UploadTooLargeError: 413,
+    InvalidCsrfTokenError: FORBIDDEN,
+    CrossOriginRequestError: FORBIDDEN,
+}
+"""snakeboot's errors of a call and the status that answers them, in `error_answer`'s words, without an advice: the
+client's errors, not the server's 500."""
 
 BAD_REQUEST: Final = 400
 """The status of a call that does not fit its endpoint, without an advice for it, as Spring MVC answers a failed
@@ -86,11 +104,13 @@ def rest_api(
     """Returns the REST API of `application` on FastAPI: every controller and advice of its component scan.
 
     The title, version and description come from `@openapi_definition` on the application class. When the component
-    scan holds a `BearerAuthentication`, every endpoint that is not public asks it for the bearer token. `server`
-    turns on FastAPI's debug answers, accepts only its `allowed_hosts` and takes uploaded files of up to its
-    `max_upload_size`; without it, as in a test, every host is accepted and a file of up to 1 MiB. `cors` names the
-    origins whose pages may call the API, and whose scripts may read the file name of a `FileDownload`. `resolve`
-    finds a component for a call: the container's `get`, or a test's.
+    scan holds a `BearerAuthentication`, every endpoint that is not public asks it for the bearer token; with
+    `[server.session]`, a call without one is made by whoever signed in to its session, and an unsafe call of a session
+    needs its CSRF token and the application's own origin. `server` turns on FastAPI's debug answers, accepts only its
+    `allowed_hosts` and takes uploaded files of up to its `max_upload_size`; without it, as in a test, every host is
+    accepted and a file of up to 1 MiB. `cors` names the origins whose pages may call the API, and whose scripts may
+    read the file name of a `FileDownload`. `resolve` finds a component for a call: the container's `get`, or a
+    test's.
 
     Beside the API it serves the health and the metrics of `actuator` (`/health`, `/health/liveness`,
     `/health/readiness`, `/metrics`), runs every call in a span of its trace, and times it. Every answer carries the
@@ -99,7 +119,8 @@ def rest_api(
     a single-page frontend. Every call runs in a request scope of its own, for the components declared with
     `scope="request"`.
     """
-    scanned = ControllerScan(ComponentScan.of(application)).find()
+    sessions = server.session if server is not None else None
+    scanned = ControllerScan(ComponentScan.of(application)).find(sessions=sessions is not None)
     api = FastAPI(
         **_description_of(application),
         debug=server.debug if server is not None else False,
@@ -107,13 +128,9 @@ def rest_api(
         openapi_url=f"{API_PREFIX}/openapi.json",
         redoc_url=None,
     )
-    bearer_token = BearerToken(resolve) if scanned.authentication is not None else None
-    add_routes(
-        api,
-        scanned,
-        FastApiEndpointFactory(resolve, bearer_token, max_upload_size=_max_upload_size(server)),
-        limits=_upload_limits_of(server),
-    )
+    authentication, guard = _security_of(scanned, resolve, sessions=sessions, cors=cors)
+    factory = FastApiEndpointFactory(resolve, authentication, max_upload_size=_max_upload_size(server), guard=guard)
+    add_routes(api, scanned, factory, limits=_upload_limits_of(server))
     observed = actuator or Actuator()
     package = application_package(application)
     add_actuator(api, package.rpartition(".")[2], observed)
@@ -124,6 +141,8 @@ def rest_api(
         api.add_middleware(
             ProbedTrustedHostMiddleware, allowed_hosts=list(server.allowed_hosts), probe_paths=PROBE_PATHS
         )
+    if sessions is not None:
+        api.add_middleware(SessionMiddleware, properties=sessions, resolve=resolve)
     api.add_middleware(RequestScopeMiddleware)
     if cors is not None:
         api.add_middleware(
@@ -175,7 +194,8 @@ def add_routes(
             api.add_exception_handler(error_type, answer)
     _answer_invalid_requests(api, answers)
     _document_invalid_requests(api, _invalid_request_status(scanned))
-    _answer_uploads_too_large(api, answers)
+    for error_type, status in DEFAULT_ANSWERS.items():
+        _answer_by_default(api, answers, error_type=error_type, status=status)
 
 
 def invalid_request_of(error: RequestValidationError) -> InvalidRequestError:
@@ -238,16 +258,42 @@ def _invalid_request_response(*, advised: bool) -> dict[str, Any]:
     return {"description": "Invalid Request", "content": {"application/json": {"schema": _ERROR_ANSWER_SCHEMA}}}
 
 
-def _answer_uploads_too_large(api: FastAPI, answers: Mapping[type[Exception], ErrorAnswer]) -> None:
-    # The advice that answers UploadTooLargeError, or the nearest base of it, answers it; without one, the API answers
-    # 413 in snakeboot's words, as a file too large is the client's error and not the server's 500.
-    if any(base in answers for base in UploadTooLargeError.__mro__):
+def _answer_by_default(
+    api: FastAPI, answers: Mapping[type[Exception], ErrorAnswer], *, error_type: type[Exception], status: int
+) -> None:
+    # The advice that answers the error, or the nearest base of it, answers it; without one, the API answers `status`
+    # in snakeboot's words, as a file too large or a forged call is the client's error and not the server's 500.
+    if any(base in answers for base in error_type.__mro__):
         return
 
-    def answer_content_too_large(_request: Request, error: Exception) -> Response:
-        return JSONResponse(error_answer(error), status_code=CONTENT_TOO_LARGE)
+    def answer_in_snakeboot_s_words(_request: Request, error: Exception) -> Response:
+        return JSONResponse(error_answer(error), status_code=status)
 
-    api.add_exception_handler(UploadTooLargeError, answer_content_too_large)
+    api.add_exception_handler(error_type, answer_in_snakeboot_s_words)
+
+
+def _security_of(
+    scanned: ScannedControllers,
+    resolve: ComponentResolver,
+    *,
+    sessions: SessionProperties | None,
+    cors: CorsProperties | None,
+) -> tuple[CallerSecurity | None, SessionGuard | None]:
+    # Bearer tokens alone, as before sessions; with sessions, a bearer token where the API takes them, else the session.
+    # A test that accepts the tokens of `signed_in_as` gives an API with sessions alone a BearerAuthentication too.
+    bearer = scanned.authentication is not None or (sessions is not None and _resolvable(resolve, BearerAuthentication))
+    if sessions is None:
+        return (BearerToken(resolve) if bearer else None), None
+    trusted = [origin for origin in cors.allowed_origins if origin != "*"] if cors is not None else []
+    authentication = CallerAuthentication(resolve, bearer=bearer, cookie_name=sessions.cookie_name)
+    return authentication, SessionGuard(bearer=bearer, trusted_origins=trusted)
+
+
+def _resolvable(resolve: ComponentResolver, component_type: type) -> bool:
+    try:
+        return isinstance(resolve(component_type), component_type)
+    except Exception:  # noqa: BLE001  # reason: whatever the resolver raises, it has no such component
+        return False
 
 
 def _serve_static_resources(api: FastAPI, package: str) -> None:
@@ -277,6 +323,13 @@ def _operation_options(endpoint: DeclaredEndpoint) -> dict[str, Any]:
     response, status = endpoint.signature.response, endpoint.route_mapping.status
     if response is ServerSentEvents:
         return {"status_code": status, "response_model": None, "response_class": EventStreamResponse}
+    if response is Redirect:
+        return {
+            "status_code": REDIRECT,
+            "response_model": None,
+            "response_class": Response,
+            "responses": {REDIRECT: {"description": "Sends the browser on to the URL of its Location"}},
+        }
     if response is FileDownload:
         return {
             "status_code": status,

@@ -13,6 +13,7 @@ from snakeboot.application.application_context import (
     APPLICATION_AUTO_CONFIGURATION,
     OPTIONAL_SECTIONS,
     ApplicationContext,
+    Condition,
     ConditionalModules,
 )
 from snakeboot.application.command_line_application import run_application
@@ -21,6 +22,7 @@ __all__ = [
     "APPLICATION_AUTO_CONFIGURATION",
     "OPTIONAL_SECTIONS",
     "ApplicationContext",
+    "Condition",
     "ConditionalModules",
     "run_application",
 ]

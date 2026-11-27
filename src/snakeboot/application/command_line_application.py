@@ -4,10 +4,15 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import Final
 
-from snakeboot.application.application_context import ApplicationContext, ConditionalModules, component_scan_of
+from snakeboot.application.application_context import (
+    ApplicationContext,
+    ConditionalModules,
+    component_scan_of,
+    sections_of,
+)
 from snakeboot.command_line import CommandLineRunner, command_line_runners, commands_help, run_command
 from snakeboot.component_scan import application_package
-from snakeboot.configuration import configuration_problems, sections_with_a_table
+from snakeboot.configuration import configuration_problems, has_a_table, sections_with_a_table
 
 HELP: Final = ("help", "--help", "-h")
 """What asks for the help of the program, which lists every command."""
@@ -73,7 +78,9 @@ class _ApplicationStart:
 def _commands_of(application: type, conditional: ConditionalModules) -> dict[str, type[CommandLineRunner]]:
     # The tables decide which commands there are (`migrate` comes with [database]); their values are read when a
     # command is built, so the help needs none of them.
-    present = sections_with_a_table(*conditional, package=application_package(application))
+    # A nested table, such as [server.session], brings no command: only the sections of a table of their own count.
+    tables = {section for condition in conditional for section in sections_of(condition) if has_a_table(section)}
+    present = sections_with_a_table(*tables, package=application_package(application))
     return command_line_runners(component_scan_of(application, conditional, present))
 
 

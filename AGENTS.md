@@ -10,7 +10,8 @@
   and it knows nothing of either application's domain.
 * Each package knows as little as possible. `transaction`, `component_scan`, `openapi`, `cache`, `security`,
   `tracing` and `testing` use the standard library only; `stereotype`, `events`, `rest`, `data`, `command_line`
-  and `actuator` add wireup; `event_publication` and `scheduler_lock` keep snakeboot's own tables in snakeboot's terms, through `data`;
+  and `actuator` add wireup; `event_publication`, `scheduler_lock` and `session` keep snakeboot's own tables in snakeboot's terms, through
+  `data`;
   `application` starts an application in no framework's terms. Each binding knows one framework: `fastapi_web`
   publishes `rest` and `actuator` on FastAPI, `sqlalchemy_data` binds `data` and `transaction` to SQLAlchemy and
   Alembic, `redis_cache` binds `cache` to Redis, `pytest_testing` binds `testing` to pytest (its plugin starts

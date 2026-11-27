@@ -5,6 +5,7 @@ from typing import Any, Final, get_args, get_origin
 
 from snakeboot.rest.principal import Principal
 from snakeboot.rest.rest_controller_errors import InvalidRestControllerError
+from snakeboot.rest.session import Session
 from snakeboot.rest.uploaded_file import UploadedFile
 
 UNDECLARED: Final = inspect.Signature.empty
@@ -17,7 +18,8 @@ class EndpointSignature:
 
     `parameters` are the parameters after `self` that the call carries (path, query and body, or the fields of a
     form), in order, with their annotations evaluated; `principal_parameters` name the parameters of type `Principal`,
-    which the framework fills with whoever the token belongs to; `upload_parameters` name those of `parameters` of
+    which the framework fills with whoever the token or the session belongs to; `session_parameters` those of type
+    `Session`, which it fills with the call's sign-in session; `upload_parameters` name those of `parameters` of
     type `UploadedFile` or `list[UploadedFile]`, which make the call a `multipart/form-data` form; `response` is the
     type of the body: the `response` of the route, else the return annotation, `None` for an empty body, and
     `UNDECLARED` when neither says.
@@ -27,6 +29,7 @@ class EndpointSignature:
     principal_parameters: tuple[str, ...]
     response: Any
     upload_parameters: tuple[str, ...] = ()
+    session_parameters: tuple[str, ...] = ()
 
     @classmethod
     def of(cls, owner: type, method: Callable[..., Any], response: Any = None) -> "EndpointSignature":
@@ -40,11 +43,13 @@ class EndpointSignature:
         parameters = _parameters_after_self(owner, method, signature)
         _refuse_request_parameter(owner, method, parameters)
         principals = tuple(parameter.name for parameter in parameters if parameter.annotation is Principal)
+        sessions = tuple(parameter.name for parameter in parameters if parameter.annotation is Session)
         return cls(
-            parameters=tuple(parameter for parameter in parameters if parameter.name not in principals),
+            parameters=tuple(parameter for parameter in parameters if parameter.name not in {*principals, *sessions}),
             principal_parameters=principals,
             response=response if response is not None else signature.return_annotation,
             upload_parameters=_upload_parameters(owner, method, parameters),
+            session_parameters=sessions,
         )
 
 
