@@ -1,9 +1,12 @@
 # Changelog
 
 snakeboot follows [semantic versioning](https://semver.org/). While the version starts with `0.`,
-a minor release may break the API: pin `snakeboot>=0.21,<0.22`.
+a minor release may break the API: pin `snakeboot>=0.22,<0.23`.
 
-## Unreleased
+## 0.22.0
+
+A schema per bounded context in one database (#48). Backwards compatible: an
+application on 0.21 changes nothing.
 
 - **A schema per bounded context** (#48): `@entity("game", schema="game")` puts the table in that schema of the
   application's one `[database]`, like JPA's `@Table(schema = ...)`; without `schema` nothing changes. A `ForeignKey`
@@ -11,7 +14,7 @@ a minor release may break the API: pin `snakeboot>=0.21,<0.22`.
   schema and the schemas the entities name, no other, and writes `CREATE SCHEMA IF NOT EXISTS` before the tables of a
   new one. The history of the migrations stays in the default schema; `baseline_version` counts the tables of the
   entities' schemas too. SQLite has no schemas: its engines translate every schema to `main`, and two entities that
-  name one table in different schemas stop the start there. A schema organises the tables but isolates nothing: one
+  name one table in different schemas are refused there. A schema organises the tables but isolates nothing: one
   connection and one database user reach them all.
 
 ## 0.21.0
