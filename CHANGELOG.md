@@ -3,6 +3,17 @@
 snakeboot follows [semantic versioning](https://semver.org/). While the version starts with `0.`,
 a minor release may break the API: pin `snakeboot>=0.21,<0.22`.
 
+## Unreleased
+
+- **A schema per bounded context** (#48): `@entity("game", schema="game")` puts the table in that schema of the
+  application's one `[database]`, like JPA's `@Table(schema = ...)`; without `schema` nothing changes. A `ForeignKey`
+  names a table in another schema as SQL does: `"game.game.id"`. On PostgreSQL `make_migration` compares the default
+  schema and the schemas the entities name, no other, and writes `CREATE SCHEMA IF NOT EXISTS` before the tables of a
+  new one. The history of the migrations stays in the default schema; `baseline_version` counts the tables of the
+  entities' schemas too. SQLite has no schemas: its engines translate every schema to `main`, and two entities that
+  name one table in different schemas stop the start there. A schema organises the tables but isolates nothing: one
+  connection and one database user reach them all.
+
 ## 0.21.0
 
 What an application on Django needs to move, a browser frontend served by the same application among them (#47).
