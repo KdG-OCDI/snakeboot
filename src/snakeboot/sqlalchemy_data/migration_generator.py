@@ -7,8 +7,8 @@ from typing import Any, Final
 from alembic.autogenerate import produce_migrations
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from alembic.operations.ops import AlterColumnOp, MigrateOperation, ModifyTableOps
-from sqlalchemy import MetaData, create_engine
+from alembic.operations.ops import AlterColumnOp, ExecuteSQLOp, MigrateOperation, ModifyTableOps
+from sqlalchemy import MetaData, create_engine, inspect
 from sqlalchemy.pool import StaticPool
 
 from snakeboot.sqlalchemy_data.database import Database
@@ -40,6 +40,10 @@ class MigrationGenerator:
     Alembic compares the tables of the entities with the database, which must have run every migration, and the
     difference is written as plain SQL in the database's dialect: the migration stays readable, and stays valid when
     the persistence framework changes. A table the entities do not know is never dropped.
+
+    On PostgreSQL the default schema is compared, and the schemas the entities name (`@entity(..., schema=...)`), no
+    other: a schema that does not exist yet gets its `CREATE SCHEMA IF NOT EXISTS` before its tables. On SQLite, which
+    has no schemas, the tables are compared without theirs.
     """
 
     def __init__(self, database: Database, mapping: EntityMapping, migrations: SchemaMigrations) -> None:
@@ -111,15 +115,29 @@ class MigrationGenerator:
         if pending := self._migrations.pending():
             names = ", ".join(migration.path.name for migration in pending)
             raise InvalidMigrationError(f"The database has not run {names}: run migrate before make_migration.")
+        target = self._target()
+        schemas = set(self._mapping.schemas) if self._database.engine.dialect.name != SQLITE else set()
+        with self._database.engine.connect() as connection:
+            options = {"compare_type": compare_types, "include_object": include, "target_metadata": target}
+            if schemas:
+                options |= {"include_schemas": True, "include_name": _only_schemas_of(schemas)}
+            comparing = MigrationContext.configure(connection, opts=options)
+            operations = produce_migrations(comparing, target).upgrade_ops
+            changes = list(_flattened(operations.ops if operations else []))
+            missing = sorted(schemas - set(inspect(connection).get_schema_names()))
+            quote = connection.dialect.identifier_preparer.quote_schema
+        creations: list[MigrateOperation] = [
+            ExecuteSQLOp(f"CREATE SCHEMA IF NOT EXISTS {quote(schema)}") for schema in missing
+        ]
+        return [*creations, *changes]
+
+    def _target(self) -> MetaData:
+        if self._database.engine.dialect.name == SQLITE:
+            return self._mapping.without_schemas()
         target = MetaData()
         for table in self._mapping.tables:
             table.to_metadata(target)
-        with self._database.engine.connect() as connection:
-            comparing = MigrationContext.configure(
-                connection, opts={"compare_type": compare_types, "include_object": include, "target_metadata": target}
-            )
-            operations = produce_migrations(comparing, target).upgrade_ops
-            return list(_flattened(operations.ops if operations else []))
+        return target
 
     def _only_location(self) -> Path:
         locations = migration_locations(self._mapping.entity_types)
@@ -129,6 +147,14 @@ class MigrationGenerator:
                 "with --into."
             )
         return locations[0]
+
+
+def _only_schemas_of(schemas: set[str]) -> Callable[[str | None, str, dict[str, Any]], bool]:
+    # Alembic's include_name hook: the default schema (None) and the entities' schemas, never another one's tables.
+    def include(name: str | None, type_: str, _parent_names: dict[str, Any]) -> bool:
+        return type_ != "schema" or name is None or name in schemas
+
+    return include
 
 
 def _known(  # noqa: PLR0917  # reason: Alembic calls its include_object hook with five positional arguments

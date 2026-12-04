@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
-from sqlalchemy import Column, Connection, MetaData, String, Table, inspect, select, text
+from sqlalchemy import Column, Connection, Inspector, MetaData, String, Table, inspect, select, text
 from sqlalchemy.exc import DBAPIError
 
 from snakeboot.sqlalchemy_data.database import Database
@@ -164,14 +164,22 @@ class SchemaMigrations:
     migrations (tables, but no history, or an empty one) is baselined first: every migration up to and including that
     version is recorded as run, without running it, and only the later ones run. A database with a history is never
     baselined, and an empty one runs every migration, so a fresh database gets the same schema from the scripts.
+    The tables of `schemas`, those the entities name, count as much as those of the default schema; the history
+    itself stays in the default schema.
     """
 
     def __init__(
-        self, database: Database, migrations: Sequence[Migration], *, baseline_version: str | None = None
+        self,
+        database: Database,
+        migrations: Sequence[Migration],
+        *,
+        baseline_version: str | None = None,
+        schemas: Iterable[str] = (),
     ) -> None:
         self._database = database
         self._migrations = migrations
         self._baseline = _baseline_named(baseline_version, migrations)
+        self._schemas = tuple(schemas)
 
     @property
     def migrations(self) -> Sequence[Migration]:
@@ -188,7 +196,7 @@ class SchemaMigrations:
         pending migration; a failing script stops the run and leaves no trace."""
         with self._database.engine.connect() as connection:
             self._lock(connection)
-            tables_without_history = _holds_tables_without_history(connection)
+            tables_without_history = _holds_tables_without_history(connection, self._schemas)
             baselined = self._record_baseline(connection) if tables_without_history else []
             pending = self._checked_pending(connection)
             for migration in pending:
@@ -236,14 +244,23 @@ def _baseline_named(version: str | None, migrations: Sequence[Migration]) -> Mig
     return named
 
 
-def _holds_tables_without_history(connection: Connection) -> bool:
+def _holds_tables_without_history(connection: Connection, schemas: Sequence[str]) -> bool:
     # Flyway baselines only where the history table does not exist. Here an empty one counts as none: a first migrate
     # without the baseline leaves one behind, and the next, with the baseline its failure asks for, must baseline.
     with connection.begin():
-        tables = set(inspect(connection).get_table_names())
-        if not tables - {HISTORY_TABLE}:
+        inspector = inspect(connection)
+        tables = set(inspector.get_table_names())
+        if not tables - {HISTORY_TABLE} and not _holds_tables_in(inspector, schemas):
             return False
         return HISTORY_TABLE not in tables or connection.execute(select(_HISTORY.c.version).limit(1)).first() is None
+
+
+def _holds_tables_in(inspector: Inspector, schemas: Sequence[str]) -> bool:
+    # SQLite has no schemas: there the entities' tables are all in the one database, whose tables were counted.
+    if inspector.dialect.name == "sqlite":
+        return False
+    existing = set(inspector.get_schema_names())
+    return any(inspector.get_table_names(schema=schema) for schema in schemas if schema in existing)
 
 
 def _apply(connection: Connection, migration: Migration, *, naming_the_baseline: bool) -> None:

@@ -89,7 +89,7 @@ def test_a_foreign_key_and_the_size_of_an_int_are_markers_of_their_field() -> No
     )
 
 
-@pytest.mark.parametrize("target", ["funding_call", "funding_call.", ".id", "public.funding_call.id"])
+@pytest.mark.parametrize("target", ["funding_call", "funding_call.", ".id", "public.funding_call.id.x"])
 def test_a_foreign_key_that_names_no_table_and_column_stops_the_start(target: str) -> None:
     with pytest.raises(InvalidEntityError, match=r"names no column: write `table\.column`"):
         ForeignKey(target)

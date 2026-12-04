@@ -8,6 +8,7 @@ from typing import Any, Final, get_origin, override
 from uuid import UUID
 
 from sqlalchemy import (
+    BLANK_SCHEMA,
     JSON,
     BigInteger,
     Boolean,
@@ -107,8 +108,31 @@ class EntityMapping:
 
     @property
     def tables(self) -> list[Table]:
-        """The tables of the entities, in the order of their names."""
-        return sorted(self._tables.values(), key=lambda table: table.name)
+        """The tables of the entities, in the order of their names, each after its schema's (`schema.table`)."""
+        return sorted(self._tables.values(), key=lambda table: table.key)
+
+    @property
+    def schemas(self) -> list[str]:
+        """The schemas the entities name with `@entity(..., schema=...)`, in order, without the default one."""
+        return sorted({table.schema for table in self._tables.values() if table.schema is not None})
+
+    def refuse_tables_alike_without_schemas(self) -> None:
+        """Raises `InvalidEntityError` when two entities name the same table in different schemas, which a database
+        without schemas, SQLite, would take for one table."""
+        _refuse_tables_alike_without_schemas(self.tables)
+
+    def without_schemas(self) -> MetaData:
+        """Returns copies of the tables, each without its schema and with keys to tables without theirs, for SQLite.
+
+        SQLite has no schemas: every table is in its one database, so two entities in different schemas that name the
+        same table stop the call.
+        """
+        self.refuse_tables_alike_without_schemas()
+        target = MetaData()
+        for table in self.tables:
+            # SQLAlchemy documents schema=None and a BLANK_SCHEMA from referred_schema_fn; its annotations name neither.
+            table.to_metadata(target, schema=None, referred_schema_fn=_no_schema)  # type: ignore[arg-type]  # reason: as above
+        return target
 
     @property
     def metadata(self) -> MetaData:
@@ -129,8 +153,8 @@ class EntityMapping:
 def _mapped(description: EntityDescription) -> Table:
     table = _MAPPED.get(description.entity_type)
     if table is None:
-        if description.table in _METADATA.tables:
-            raise InvalidEntityError(f"Two entities name the table {description.table!r}.")
+        if description.qualified_table in _METADATA.tables:
+            raise InvalidEntityError(f"Two entities name the table {description.qualified_table!r}.")
         table = _table_of(description)
         version = description.version
         # SQLAlchemy's version counter, like Hibernate's: UPDATE ... WHERE version = :read, else StaleDataError.
@@ -142,7 +166,9 @@ def _mapped(description: EntityDescription) -> Table:
 
 def _refuse_foreign_keys_to_unknown_columns(descriptions: list[EntityDescription]) -> None:
     # The schema is compared with these tables alone, and SQLAlchemy finds the column a key refers to among them.
-    columns = {f"{description.table}.{prop.name}" for description in descriptions for prop in description.properties}
+    columns = {
+        f"{description.qualified_table}.{prop.name}" for description in descriptions for prop in description.properties
+    }
     for description in descriptions:
         for prop in description.properties:
             unknown = [key.target for key in prop.markers if isinstance(key, ForeignKey) and key.target not in columns]
@@ -150,8 +176,31 @@ def _refuse_foreign_keys_to_unknown_columns(descriptions: list[EntityDescription
                 raise InvalidEntityError(
                     f"{description.entity_type.__name__}.{prop.name} refers to {unknown[0]}, a column of no entity "
                     "that starts with it: a foreign key refers to an entity of the same application, and a test "
-                    "slice starts both."
+                    f"slice starts both.{_schema_hint(unknown[0], columns)}"
                 )
+
+
+def _schema_hint(target: str, columns: set[str]) -> str:
+    # `game.id` where the entity is in a schema: the target names the schema, as SQL does.
+    in_schemas = sorted(column for column in columns if column.partition(".")[2] == target)
+    return f" A table in a schema is named with it: {in_schemas[0]}." if in_schemas else ""
+
+
+def _refuse_tables_alike_without_schemas(tables: list[Table]) -> None:
+    schemas_of: dict[str, list[str]] = {}
+    for table in tables:
+        schemas_of.setdefault(table.name, []).append(table.schema or "the default schema")
+    for name, schemas in schemas_of.items():
+        if len(schemas) > 1:
+            raise InvalidEntityError(
+                f"The entities name the table {name!r} in {' and in '.join(schemas)}; SQLite has no schemas, so "
+                "every table of it needs a name of its own."
+            )
+
+
+def _no_schema(*_arguments: object) -> object:
+    # SQLAlchemy's referred_schema_fn: a key refers to a table without its schema, as the copies have none.
+    return BLANK_SCHEMA
 
 
 def _table_of(description: EntityDescription) -> Table:
@@ -159,7 +208,7 @@ def _table_of(description: EntityDescription) -> Table:
     unique_constraints = (
         SqlUniqueConstraint(*constraint.columns, name=constraint.name) for constraint in description.unique_constraints
     )
-    table = Table(description.table, _METADATA, *columns, *unique_constraints)
+    table = Table(description.table, _METADATA, *columns, *unique_constraints, schema=description.schema)
     for index in description.indexes:
         _index_of(table, index)
     return table
