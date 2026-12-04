@@ -121,7 +121,7 @@ class _PostgreSQLServer:
         """Migrates the database `name` and compares it with the entities; returns what went wrong, or None."""
         database = Database(create_engine(self.url_of(name), poolclass=NullPool))
         try:
-            schema = SchemaMigrations(database, migrations)
+            schema = SchemaMigrations(database, migrations, schemas=mapping.schemas)
             schema.migrate()
             missing = MigrationGenerator(database, mapping, schema).changes()
         except Exception as error:  # noqa: BLE001  # reason: every test on these migrations fails alike, with this cause

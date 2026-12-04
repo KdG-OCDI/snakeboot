@@ -173,7 +173,7 @@ _TEMPLATES: Final = _Templates()
 def _built_template(mapping: EntityMapping, migrations: Sequence[Migration]) -> Database | InvalidMigrationError:
     template = _empty_database()
     if not migrations:
-        mapping.metadata.create_all(template.engine, tables=mapping.tables)
+        mapping.without_schemas().create_all(template.engine)
         return template
     try:
         _migrate(template, mapping, migrations)

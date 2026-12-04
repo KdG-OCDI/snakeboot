@@ -107,7 +107,9 @@ class ForeignKey:
 
         funding_call_id: Annotated[int, ForeignKey("funding_call.id", on_delete="cascade")]
 
-    `target` is `table.column`, a column of an entity of the same application. `on_delete` is what the database does
+    `target` is `table.column`, a column of an entity of the same application, or `schema.table.column` for a table in
+    a schema of its own (`@entity(..., schema=...)`), as SQL names it: a target without a schema is a table of the
+    default schema, also for an entity in another schema. `on_delete` is what the database does
     to the rows that refer to a deleted row, like Hibernate's `@OnDelete`: "cascade" deletes them, "set null" empties
     the column; without it the delete fails with a `DataIntegrityViolationError` while such rows exist. `name` is the
     constraint's, for a schema that has its own names; without it the database chooses one. `deferred=True` checks
@@ -123,9 +125,11 @@ class ForeignKey:
     deferred: bool = False
 
     def __post_init__(self) -> None:
-        table, _, column = self.target.partition(".")
-        if not table or not column or "." in column:
-            raise InvalidEntityError(f"The foreign key {self.target!r} names no column: write `table.column`.")
+        parts = self.target.split(".")
+        if not 2 <= len(parts) <= 3 or not all(parts):  # noqa: PLR2004  # reason: table.column or schema.table.column
+            raise InvalidEntityError(
+                f"The foreign key {self.target!r} names no column: write `table.column` or `schema.table.column`."
+            )
         if self.on_delete is not None and self.on_delete not in _ON_DELETE:
             raise InvalidEntityError(
                 f"The foreign key to {self.target} has on_delete={self.on_delete!r}; it is one of {sorted(_ON_DELETE)}."
@@ -226,7 +230,8 @@ class Property:
 @dataclass(frozen=True, slots=True)
 class EntityDescription:
     """What `@entity` declared: the class, its table, its properties in field order, its identifier, its indexes, its
-    unique constraints, and the marks of the methods or classes without which its table is no part of the schema."""
+    unique constraints, the marks of the methods or classes without which its table is no part of the schema, and the
+    schema of the database its table lives in (None for the default one)."""
 
     entity_type: type
     table: str
@@ -234,6 +239,12 @@ class EntityDescription:
     indexes: tuple[Index, ...]
     unique_constraints: tuple[UniqueConstraint, ...]
     needed_by: str | tuple[str, ...] | None = None
+    schema: str | None = None
+
+    @property
+    def qualified_table(self) -> str:
+        """`schema.table`, or `table` in the default schema: how SQL, and a `ForeignKey`, name the table."""
+        return self.table if self.schema is None else f"{self.schema}.{self.table}"
 
     @property
     def identifier(self) -> Property:
@@ -256,9 +267,10 @@ def entity[C: type](
     indexes: tuple[Index, ...] = (),
     unique_constraints: tuple[UniqueConstraint, ...] = (),
     needed_by: str | tuple[str, ...] | None = None,
+    schema: str | None = None,
 ) -> Callable[[C], C]:
     """Declares a dataclass whose objects a table keeps, like JPA's `@Entity` with `@Table(name = table, indexes = ...,
-    uniqueConstraints = ...)`.
+    uniqueConstraints = ..., schema = ...)`.
 
         @entity("tictactoe_game", indexes=(Index("tictactoe_game_waiting_idx", "status", "join_deadline"),))
         @dataclass
@@ -284,12 +296,21 @@ def entity[C: type](
     starter's table comes with its starter in Spring Boot. snakeboot's own tables declare it: the event publication
     registry's is needed by `@application_module_listener` methods and `@externalized` classes (a tuple names several
     marks, of methods or of classes), the scheduler locks' by `@scheduler_lock` methods.
+
+    `schema` puts the table in that schema of the application's one `[database]`, like JPA's `@Table(schema = ...)`:
+    the entities of a bounded context keep their tables apart, `@entity("game", schema="game")`, while a `ForeignKey`
+    to them says `game.game.id`. Without it the table is in the default schema (PostgreSQL's `search_path`, `public`).
+    `make_migration` writes the `CREATE SCHEMA` a new schema needs; the history of the migrations stays in the default
+    schema. A schema organises the tables, it isolates nothing: the application reaches every schema through one
+    connection and one database user, so a context that must not read another's tables is an application of its own.
+    SQLite has no schemas: there every table is in its one database, so two entities in different schemas name
+    different tables, and a migration for SQLite (`migrations/sqlite/`) names its tables without a schema.
     """
 
     def declare(entity_type: C) -> C:
-        description = _describe(
-            entity_type, table, indexes=indexes, unique_constraints=unique_constraints, needed_by=needed_by
-        )
+        properties = _properties_of(entity_type)
+        description = EntityDescription(entity_type, table, properties, indexes, unique_constraints, needed_by, schema)
+        _refuse_wrong_declarations(description)
         setattr(entity_type, ENTITY_ATTRIBUTE, description)
         return entity_type
 
@@ -304,14 +325,7 @@ def description_of(entity_type: type) -> EntityDescription:
     return description
 
 
-def _describe(
-    entity_type: type,
-    table: str,
-    *,
-    indexes: tuple[Index, ...],
-    unique_constraints: tuple[UniqueConstraint, ...],
-    needed_by: str | tuple[str, ...] | None,
-) -> EntityDescription:
+def _properties_of(entity_type: type) -> tuple[Property, ...]:
     if not dataclasses.is_dataclass(entity_type):
         raise InvalidEntityError(f"@entity marks a dataclass: put @dataclass under @entity on {entity_type.__name__}.")
     parameters = vars(entity_type)["__dataclass_params__"]
@@ -320,15 +334,17 @@ def _describe(
             f"{entity_type.__name__} is frozen or has slots: the persistence framework sets the fields of an entity."
         )
     hints = typing.get_type_hints(entity_type, include_extras=True)
-    properties = tuple(_property(field.name, hints[field.name]) for field in dataclasses.fields(entity_type))
-    description = EntityDescription(entity_type, table, properties, indexes, unique_constraints, needed_by)
+    return tuple(_property(field.name, hints[field.name]) for field in dataclasses.fields(entity_type))
+
+
+def _refuse_wrong_declarations(description: EntityDescription) -> None:
+    _refuse_wrong_schema(description)
     _refuse_wrong_identifiers(description)
     _refuse_wrong_versions(description)
     _refuse_wrong_auditors(description)
     _refuse_wrong_integer_sizes(description)
     _refuse_set_null_on_a_column_that_is_never_empty(description)
     _refuse_unknown_index_columns(description)
-    return description
 
 
 def _property(name: str, annotation: Any) -> Property:
@@ -350,6 +366,14 @@ def _without_none(annotation: Any) -> tuple[Any, bool]:
     if len(others) == 1 or not nullable:
         return (others[0] if len(others) == 1 else annotation), nullable
     return functools.reduce(operator.or_, others), nullable
+
+
+def _refuse_wrong_schema(description: EntityDescription) -> None:
+    schema = description.schema
+    if schema is not None and (not schema or "." in schema):
+        raise InvalidEntityError(
+            f"{description.entity_type.__name__} names the schema {schema!r}: a schema is one name, without dots."
+        )
 
 
 def _refuse_wrong_identifiers(description: EntityDescription) -> None:

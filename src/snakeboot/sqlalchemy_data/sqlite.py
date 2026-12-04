@@ -3,7 +3,7 @@
 import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
-from typing import Any, Final
+from typing import Any, Final, override
 
 from sqlalchemy import Engine, create_engine, event
 
@@ -27,13 +27,34 @@ def sqlite_file_engine(file: str) -> Engine:
     return engine
 
 
+class EverySchemaInMain(dict[str | None, str | None]):
+    """SQLAlchemy's `schema_translate_map` that puts the table of every schema in `main`, SQLite's one database.
+
+    SQLite reads a schema as the name of an attached database. The entities' schemas are not known when the engine
+    is made, so every schema is translated, to None, which SQLAlchemy writes as the dialect's default schema, `main`.
+    Tables without a schema stay as they are: None is no key here. Empty as a dict, it still counts as a map.
+    """
+
+    def __bool__(self) -> bool:
+        return True
+
+    @override
+    def __contains__(self, schema: object) -> bool:
+        return schema is not None
+
+    def __missing__(self, _schema: str | None) -> None:
+        return None
+
+
 def open_transactions_with_sqlalchemy(engine: Engine, *, begin: str, journal_mode: str | None = None) -> None:
     """Lets SQLAlchemy, not Python's sqlite3, open the transactions of `engine`, with savepoints and foreign keys.
 
     Python's sqlite3 opens transactions its own way, which breaks savepoints; SQLAlchemy opens them here instead, as
     its documentation advises. A date or a time passed to a `@query` is written as SQLAlchemy writes its columns, in
-    UTC, instead of by sqlite3's deprecated default adapters.
+    UTC, instead of by sqlite3's deprecated default adapters. A table in a schema (`@entity(..., schema=...)`) is the
+    table of that name in SQLite's one database, which has no schemas (`EverySchemaInMain`).
     """
+    engine.update_execution_options(schema_translate_map=EverySchemaInMain())
     sqlite3.register_adapter(datetime, _sqlite_datetime)
     sqlite3.register_adapter(date, date.isoformat)
 

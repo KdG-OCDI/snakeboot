@@ -39,6 +39,7 @@ applications. The one library an application does share with snakeboot is Pydant
 | `InvalidRequestError`, `RequestProblem` | `MethodArgumentNotValidException` | `snakeboot[web]` |
 | `ServerSentEvents`, `ServerSentEvent` | `SseEmitter`, `ServerSentEvent` | `snakeboot[web]` |
 | `@entity`, `Id`, `Column`, `Index`, `CreatedDate`, `LastModifiedDate` | `@Entity`, `@Id`, `@Column`, `@Index`, `@CreatedDate`, `@LastModifiedDate` | `snakeboot[data]` |
+| `@entity(..., schema=...)` | `@Table(schema = ...)` | `snakeboot[data]` |
 | `UniqueConstraint`, `ForeignKey`, `BigInt`, `SmallInt` | `@UniqueConstraint`, `@JoinColumn` with `@ForeignKey` and `@OnDelete`, `long`, `short` | `snakeboot[data]` |
 | `Version`, `CreatedBy`, `LastModifiedBy`, `OptimisticLockingFailureError` | `@Version`, `@CreatedBy`, `@LastModifiedBy`, `OptimisticLockingFailureException` | `snakeboot[data]` |
 | `CrudRepository`, derived queries, `@query`, `@lock`, `PageRequest` | Spring Data's `CrudRepository`, query methods, `@Query(nativeQuery = true)`, `@Lock`, `Pageable` | `snakeboot[data]` |
@@ -419,6 +420,23 @@ games/migrations/
 ├── postgresql/V2__add_a_partial_index.sql
 └── sqlite/V2__add_a_partial_index.sql
 ```
+
+**A schema per bounded context.** `@entity("game", schema="game")` puts the table in the schema `game` of the
+application's one `[database]`, like JPA's `@Table(schema = ...)`, so the entities of each bounded context keep their
+tables apart; without `schema` a table is in the default schema, as before. A `ForeignKey` names a table in a schema
+with it, as SQL does: `ForeignKey("game.game.id")`, also from another schema; `ForeignKey("game.id")` is a table of the
+default schema. On PostgreSQL `make_migration` compares the default schema and the schemas the entities name, no
+other, and writes `CREATE SCHEMA IF NOT EXISTS game;` before the first table of a new one. The history of the
+migrations stays in the default schema, and a baseline counts the tables of the entities' schemas too. A schema
+organises the tables; it isolates nothing: one connection and one database user reach every schema, so a context that
+must not read another's tables, or that needs a user of its own, is an application of its own with its own
+`[database]`.
+
+SQLite has no schemas: there every table is in the one database, so the entities of different schemas need different
+table names (snakeboot refuses two that share one), and a foreign key across schemas is a foreign key like
+any other. A migration that names a schema (`CREATE SCHEMA`, `game.game`) runs on PostgreSQL only: an application with
+schemas writes its migrations in `migrations/postgresql/`, and tests them in `PostgreSQLContainer()` or writes
+SQLite's version in `migrations/sqlite/` too, which `make_migration` on PostgreSQL does.
 
 **Moving an existing database to snakeboot.** An application that leaves another framework (Django, or snakeboot
 before 0.8) keeps its schema and its data where they are: no export, no import.
