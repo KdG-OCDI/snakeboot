@@ -897,7 +897,11 @@ with RabbitMQ's `x-death` header saying where and why. The `RabbitTemplate` send
 broker. `[rabbitmq.listener] auto_startup = false` keeps a process from consuming. `routing_key` may be a tuple, as
 `@QueueBinding(key = {...})` takes several keys: the queue is bound once for each, and the one method takes whatever
 any of them matches, telling the messages apart by their body. A key left out later stays bound, as with Spring's
-`RabbitAdmin`, which only adds: unbind it on the broker.
+`RabbitAdmin`, which only adds: unbind it on the broker. `concurrency=4` gives the queue four consumers, like
+Spring's `concurrency`: each takes one message at a time on a thread and connection of its own, so four slow messages
+are handled side by side and the method is called from several threads at once. The table
+`[rabbitmq.listener.concurrency]` sets it per queue for one installation, over what the code says; a queue named there
+that no listener consumes stops the start-up.
 
 ```python
 @component
@@ -917,6 +921,9 @@ max_attempts = 6            # then the message is refused for good
 initial_interval = 2        # seconds, or "PT2S"; then 4, 8, 16 and 30 s: a database may be down for a minute
 multiplier = 2
 max_interval = 30
+
+[rabbitmq.listener.concurrency]   # optional: consumers per queue, over the listener's own concurrency
+"tictactoe.game-started" = 4
 ```
 
 The listener holds the message while the method works on it and while it waits between two attempts (prefetch 1),

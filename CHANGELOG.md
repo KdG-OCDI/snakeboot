@@ -1,7 +1,19 @@
 # Changelog
 
 snakeboot follows [semantic versioning](https://semver.org/). While the version starts with `0.`,
-a minor release may break the API: pin `snakeboot>=0.22,<0.23`.
+a minor release may break the API: pin `snakeboot>=0.23,<0.24`.
+
+## 0.23.0
+
+Several consumers per queue. Backwards compatible: an application on 0.22 changes nothing.
+
+- **`concurrency` on `@rabbit_listener`**: `@rabbit_listener(..., concurrency=4)` gives a queue four consumers, like
+  Spring's `concurrency`. Each takes one message at a time (prefetch 1) on a thread and connection of its own, so a
+  method that waits minutes for a language model no longer holds up the messages behind it. The method is then called
+  from several threads at once. Without it a queue has one consumer, as before.
+- **`[rabbitmq.listener.concurrency]`**: the consumers per queue for one installation, over what the code says
+  (`"reports.requested" = 4`). A queue named there that no listener consumes stops the start-up, and so does a
+  count below one. Its threads are named `snakeboot-rabbit-<queue>-<n>`.
 
 ## 0.22.0
 

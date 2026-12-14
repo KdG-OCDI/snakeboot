@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 from snakeboot.application import ApplicationContext
 from snakeboot.boot import CONDITIONAL_MODULES
-from snakeboot.configuration import RabbitListenerRetryProperties, RabbitProperties
+from snakeboot.configuration import RabbitListenerProperties, RabbitListenerRetryProperties, RabbitProperties
 from snakeboot.lifecycle import ApplicationComponents, Lifecycle, TaskDecorator
 from snakeboot.rabbitmq import ListenerTiming, RabbitConnectionFactory, RabbitListenerContainers, RabbitTemplate
 from snakeboot.rabbitmq.rabbitmq_injectable import (
@@ -87,6 +87,21 @@ def test_the_retry_table_sets_the_attempts_and_the_exponential_back_off(monkeypa
     assert listener_timing(properties.listener.retry) == ListenerTiming(
         attempts=6, retry_pause_seconds=2, retry_multiplier=2, max_retry_pause_seconds=30
     )
+
+
+def test_without_the_concurrency_table_every_queue_has_its_listeners_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert rabbit_properties_of(monkeypatch, {}).listener.concurrency == {}
+
+
+def test_the_concurrency_table_names_the_consumers_per_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    properties = rabbit_properties_of(monkeypatch, {"rabbitmq.listener.concurrency": {"reports.requested": 4}})
+
+    assert properties.listener.concurrency == {"reports.requested": 4}
+
+
+def test_a_queue_without_a_single_consumer_stops_the_start() -> None:
+    with pytest.raises(ValidationError, match=r"\[rabbitmq\.listener\.concurrency\] needs one consumer"):
+        RabbitListenerProperties.model_validate({"auto_startup": True, "concurrency": {"reports.requested": 0}})
 
 
 @pytest.mark.parametrize(

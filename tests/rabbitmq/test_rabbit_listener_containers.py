@@ -11,8 +11,10 @@ from snakeboot.rabbitmq import (
     InvalidRabbitListenerError,
     ListenerTiming,
     RabbitListenerContainers,
+    rabbit_listener,
 )
 from tests.rabbitmq.fake_broker import FakeBroker, FakeChannel
+from tests.rabbitmq.sample_listeners.concurrent.listeners import ReportListener
 from tests.rabbitmq.sample_listeners.dead_letter.listeners import GameFinishedListener
 from tests.rabbitmq.sample_listeners.working.listeners import GameStartedListener
 from tests.rabbitmq.stand_ins import connection_factory_of
@@ -393,3 +395,73 @@ def test_an_application_without_listeners_starts_and_connects_to_nothing(
 
     assert containers.running == 0
     assert broker.connections == []
+
+
+CONCURRENT = "tests.rabbitmq.sample_listeners.concurrent"
+REPORTS = "reports.requested"
+
+
+def test_a_listener_with_a_concurrency_handles_as_many_messages_side_by_side(
+    broker: FakeBroker, decorator: CountingTaskDecorator
+) -> None:
+    listener = ReportListener(side_by_side=2)
+    containers = RabbitListenerContainers(
+        ScannedComponents(CONCURRENT, listener),
+        decorator,
+        connection_factory_of(broker),
+        auto_startup=True,
+        timing=QUICK,
+    )
+    containers.start()
+    try:
+        assert containers.running == 2
+        broker.deliver(REPORTS, b'{"report": "first"}')
+        broker.deliver(REPORTS, b'{"report": "second"}')
+        deadline = time.monotonic() + WAIT_SECONDS
+        while len(broker.acked) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        containers.stop()
+
+    assert len(broker.acked) == 2, "each waited for the other, so both ran at the same moment"
+    assert listener.threads == {f"snakeboot-rabbit-{REPORTS}-{n}-handling" for n in (1, 2)}
+    assert all(channel.prefetch == 1 for channel in consuming_channels(broker))
+
+
+def test_the_concurrency_of_an_installation_overrides_the_listeners_own(
+    broker: FakeBroker, decorator: CountingTaskDecorator
+) -> None:
+    containers = RabbitListenerContainers(
+        ScannedComponents(CONCURRENT, ReportListener()),
+        decorator,
+        connection_factory_of(broker),
+        auto_startup=True,
+        timing=QUICK,
+        concurrency={REPORTS: 3},
+    )
+    containers.start()
+    try:
+        assert containers.running == 3
+    finally:
+        containers.stop()
+
+
+def test_a_concurrency_for_a_queue_no_listener_consumes_stops_the_start_up(
+    broker: FakeBroker, decorator: CountingTaskDecorator
+) -> None:
+    containers = RabbitListenerContainers(
+        ScannedComponents(CONCURRENT, ReportListener()),
+        decorator,
+        connection_factory_of(broker),
+        auto_startup=True,
+        timing=QUICK,
+        concurrency={"reports.requestd": 3},
+    )
+
+    with pytest.raises(InvalidRabbitListenerError, match=r"names \['reports.requestd'\], which no @rabbit_listener"):
+        containers.start()
+
+
+def test_a_listener_without_a_single_consumer_is_refused() -> None:
+    with pytest.raises(InvalidRabbitListenerError, match="needs a concurrency of one at least"):
+        rabbit_listener(queue="reports.none", exchange="reports", routing_key="report.none", concurrency=0)

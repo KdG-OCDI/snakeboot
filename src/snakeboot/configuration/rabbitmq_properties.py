@@ -44,17 +44,26 @@ class RabbitListenerProperties(Section):
 
     `auto_startup = false` keeps this process from consuming, for a web process whose listeners run in a process of
     their own (`run_lifecycle`). The table `[rabbitmq.listener.retry]` may follow; without it, `retry` reads as None
-    and a failing message is tried three times, a second apart.
+    and a failing message is tried three times, a second apart. The table `[rabbitmq.listener.concurrency]` may
+    name, per queue, how many consumers take its messages side by side, over the listener's own `concurrency`.
     """
 
     auto_startup: bool
     retry: RabbitListenerRetryProperties | None
+    concurrency: dict[str, int]
 
     @model_validator(mode="before")
     @classmethod
     def _without_a_retry_table(cls, table: Any) -> Any:
         # A profile and the environment change keys and cannot write None: a missing table reads as None.
-        return {"retry": None, **table} if isinstance(table, dict) else table
+        return {"retry": None, "concurrency": {}, **table} if isinstance(table, dict) else table
+
+    @model_validator(mode="after")
+    def _at_least_one_consumer(self) -> Self:
+        refused = sorted(queue for queue, consumers in self.concurrency.items() if consumers < 1)
+        if refused:
+            raise ValueError(f"[rabbitmq.listener.concurrency] needs one consumer at least for {refused}.")
+        return self
 
 
 @configuration_properties("rabbitmq")
@@ -78,6 +87,9 @@ class RabbitProperties(Section):
         initial_interval = 2
         multiplier = 2
         max_interval = 30
+
+        [rabbitmq.listener.concurrency] # optional: consumers per queue, over the listener's own concurrency
+        "tictactoe.game-started" = 4
     """
 
     host: str

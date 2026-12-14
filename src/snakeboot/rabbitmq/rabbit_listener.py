@@ -33,12 +33,14 @@ class RabbitListenerMapping:
     more.
 
     `dead_letter_queue` is where RabbitMQ moves a message the method refuses for good, or None: RabbitMQ drops it.
+    `concurrency` is how many consumers take its messages side by side, each one at a time.
     """
 
     queue: str
     exchange: str
     routing_keys: tuple[str, ...]
     dead_letter_queue: str | None
+    concurrency: int = 1
 
     def matches(self, routing_key: str) -> bool:
         """Tells whether the exchange routes a message sent with `routing_key` to the queue: a binding matches it."""
@@ -57,7 +59,12 @@ def binding_keys(routing_key: str | Sequence[str], listener: str) -> tuple[str, 
 
 
 def rabbit_listener(
-    *, queue: str, exchange: str, routing_key: str | Sequence[str], dead_letter: bool = False
+    *,
+    queue: str,
+    exchange: str,
+    routing_key: str | Sequence[str],
+    dead_letter: bool = False,
+    concurrency: int = 1,
 ) -> MethodMarker:
     """Makes a method of a component receive the messages of a queue, like Spring AMQP's `@RabbitListener`.
 
@@ -91,13 +98,21 @@ def rabbit_listener(
     `x-dead-letter-routing-key` that move such a message there, as Spring's `RejectAndDontRequeueRecoverer` does with
     `@Queue(arguments = ...)`. RabbitMQ does not change the arguments of a queue that exists: turning `dead_letter`
     on or off for one stops the start-up, with how to migrate it.
+
+    `concurrency` is how many consumers take the queue's messages side by side, like Spring's `concurrency`: each on
+    a thread and connection of its own, one message at a time, so a method that waits minutes for a language model
+    does not hold up the next message. The method is called from several threads at once, so the component must
+    allow that. `[rabbitmq.listener.concurrency]` sets it per queue for an installation, over what the code says.
     """
+    if concurrency < 1:
+        raise InvalidRabbitListenerError(f"@rabbit_listener(queue={queue!r}) needs a concurrency of one at least.")
     dead_letter_queue = f"{queue}{DEAD_LETTER_SUFFIX}" if dead_letter else None
     mapping = RabbitListenerMapping(
         queue=queue,
         exchange=exchange,
         routing_keys=binding_keys(routing_key, f"@rabbit_listener(queue={queue!r})"),
         dead_letter_queue=dead_letter_queue,
+        concurrency=concurrency,
     )
 
     def mark(method: Callable[..., Any]) -> Callable[..., Any]:

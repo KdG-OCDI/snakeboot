@@ -55,13 +55,15 @@ def rabbit_listener_containers(
     properties: RabbitProperties,
 ) -> RabbitListenerContainers:
     """Provides the listener containers; `[rabbitmq.listener] auto_startup = false` keeps them from consuming, and
-    `[rabbitmq.listener.retry]` says how often and how patiently a failing message is tried."""
+    `[rabbitmq.listener.retry]` says how often and how patiently a failing message is tried, and
+    `[rabbitmq.listener.concurrency]` how many consumers a queue has."""
     return RabbitListenerContainers(
         components,
         task_decorator,
         connection_factory,
         auto_startup=properties.listener.auto_startup,
         timing=listener_timing(properties.listener.retry),
+        concurrency=properties.listener.concurrency,
     )
 
 

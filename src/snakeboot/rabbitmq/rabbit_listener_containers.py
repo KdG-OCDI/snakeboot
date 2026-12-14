@@ -2,7 +2,7 @@ import contextlib
 import inspect
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from functools import partial
@@ -49,8 +49,10 @@ class RabbitListenerContainers(Lifecycle, component=False):
     RabbitMQ refuses, such as a queue that exists without the dead-letter queue its listener now asks for, stops the
     start-up too (`AmqpDeclarationError`). A broker that cannot be reached does not: each listener waits for it.
 
-    Each listener declares its exchange, queue and binding again on its own connection, takes one message at a time
-    (prefetch 1) and reconnects when the broker goes away. `stop` lets each finish the message in hand. Every
+    Each consumer of a listener declares its exchange, queue and binding again on its own connection, takes one
+    message at a time (prefetch 1) and reconnects when the broker goes away. A listener has `concurrency` consumers,
+    or as many as `concurrency` names for its queue; a queue named there that no listener consumes stops the
+    start-up, as a typo would leave a queue with one consumer. `stop` lets each finish the message in hand. Every
     message is handled through the `TaskDecorator`, between fresh connections to the database.
 
     A message whose handling fails is tried again, `attempts` times in all, with a pause that grows by
@@ -64,7 +66,7 @@ class RabbitListenerContainers(Lifecycle, component=False):
     `snakeboot.rabbitmq.rabbitmq_injectable` registers it with wireup; tests build it with a stand-in for the broker.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # reason: the timing and the concurrency are two settings of one table
         self,
         components: ApplicationComponents,
         task_decorator: TaskDecorator,
@@ -72,18 +74,20 @@ class RabbitListenerContainers(Lifecycle, component=False):
         *,
         auto_startup: bool,
         timing: ListenerTiming = ListenerTiming(),  # noqa: B008  # reason: a frozen dataclass, shared safely
+        concurrency: Mapping[str, int] | None = None,
     ) -> None:
         self._components = components
         self._task_decorator = task_decorator
         self._connection_factory = connection_factory
         self._auto_startup = auto_startup
         self._timing = timing
+        self._concurrency = dict(concurrency or {})
         self._stopping = threading.Event()
         self._threads: list[threading.Thread] = []
 
     @property
     def running(self) -> int:
-        """How many listener threads run."""
+        """How many consumer threads run: one per consumer of every listener."""
         return sum(thread.is_alive() for thread in self._threads)
 
     @override
@@ -91,9 +95,14 @@ class RabbitListenerContainers(Lifecycle, component=False):
         endpoints = rabbit_listener_endpoints(self._components, self._task_decorator)
         if not self._auto_startup or not endpoints:
             return
+        self._ensure_names_queues_that_are_consumed(endpoints)
         self._declare_before_consuming(endpoints)
         self._stopping.clear()
-        self._threads = [self._thread_for(endpoint) for endpoint in endpoints]
+        self._threads = [
+            self._thread_for(endpoint, number)
+            for endpoint in endpoints
+            for number in range(1, self._consumers_of(endpoint) + 1)
+        ]
         for thread in self._threads:
             thread.start()
 
@@ -119,9 +128,21 @@ class RabbitListenerContainers(Lifecycle, component=False):
         finally:
             close_quietly(connection)
 
-    def _thread_for(self, endpoint: RabbitListenerEndpoint) -> threading.Thread:
+    def _consumers_of(self, endpoint: RabbitListenerEndpoint) -> int:
+        return self._concurrency.get(endpoint.mapping.queue, endpoint.mapping.concurrency)
+
+    def _ensure_names_queues_that_are_consumed(self, endpoints: list[RabbitListenerEndpoint]) -> None:
+        consumed = {endpoint.mapping.queue for endpoint in endpoints}
+        unknown = sorted(set(self._concurrency) - consumed)
+        if unknown:
+            raise InvalidRabbitListenerError(
+                f"[rabbitmq.listener.concurrency] names {unknown}, which no @rabbit_listener consumes."
+            )
+
+    def _thread_for(self, endpoint: RabbitListenerEndpoint, number: int) -> threading.Thread:
         consumer = _Consumer(endpoint, self._connection_factory, timing=self._timing, stopping=self._stopping)
-        return threading.Thread(target=consumer.run, name=f"snakeboot-rabbit-{endpoint.mapping.queue}", daemon=True)
+        name = f"snakeboot-rabbit-{endpoint.mapping.queue}-{number}"
+        return threading.Thread(target=consumer.run, name=name, daemon=True)
 
 
 def rabbit_listener_endpoints(
